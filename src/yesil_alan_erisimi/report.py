@@ -104,15 +104,23 @@ def build_report_html(
     crs_note: str = "",
     lang: str = "en",
 ) -> str:
-    """Builds complete interactive HTML audit report string."""
+    """Builds mode-isolated interactive HTML audit report string."""
     st = result["stats"]
     ths = result["thresholds"]
     n_b = st.get("buildings_total", 0)
-    is_time = result.get("analysis_mode") == "travel_time" or params.get("analysis_mode") == "travel_time"
+    mode = str(result.get("analysis_mode") or params.get("analysis_mode") or "route_access")
+    is_time = mode == "travel_time"
+    is_cap_only = mode == "capacity_only"
+    is_route_only = mode == "route_access"
     time_mins = result.get("time_intervals_min") or params.get("time_intervals_min") or []
-    cap_active = bool(st.get("capacity_enabled")) and float(st.get("total_capacity", 0.0) or 0.0) > 0.0 and not is_time
-    pop_dist = bool(st.get("population_distributed", False))
-    weighted = bool(params.get("use_weight")) or pop_dist or cap_active
+    cap_active = (
+        (is_cap_only or mode == "network_capacity")
+        and bool(st.get("capacity_enabled"))
+        and float(st.get("total_capacity", 0.0) or 0.0) > 0.0
+        and not is_time
+    )
+    pop_dist = bool(st.get("population_distributed", False)) and not is_route_only and not is_time
+    weighted = (bool(params.get("use_weight")) or pop_dist or cap_active) and not is_route_only
 
     _t = lambda k, *a, **kw: i18n.tr(k, lang, *a, **kw)
 
@@ -123,13 +131,13 @@ def build_report_html(
 
     h = []
     h.append("<div style='font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#1e293b;line-height:1.55;font-size:13px'>")
-    title_key = "report_tt_title" if is_time else "report_title"
+    title_key = "report_cap_title" if is_cap_only else ("report_tt_title" if is_time else "report_title")
     h.append(f"<h2 style='margin-bottom:4px;color:#0f172a;font-size:18px'>{_t(title_key)}</h2>")
     h.append(f"<p style='color:#64748b;margin-top:0;font-size:12px'>⏱ {_t('status_completed', elapsed)} | <b>CRS:</b> {crs_note or 'EPSG:5253'}</p>")
 
-    # 0. MPYY / Dynamic Capacity & Area-Weighted Population Card
+    # 0. MPYY / Dynamic Capacity & Area-Weighted Population Card (Capacity mode only)
     tw = float(st.get("total_weight", 0.0) or 0.0)
-    if (cap_active or pop_dist) and not is_time:
+    if (cap_active or pop_dist) and not is_time and not is_route_only:
         preset_k = str(st.get("mpyy_preset", "custom"))
         preset_lbl = _t(f"mpyy_preset_{preset_k}")
         bracket_lbl = st.get("mpyy_bracket", "0–75,000")
@@ -190,8 +198,8 @@ def build_report_html(
         h.append(f"<li style='color:#b91c1c'><b>Unsnapped (isolated > {fmt_m(params.get('max_snap', 200))} m):</b> {st.get('parks_unsnapped', 0)}</li>")
     h.append("</ul>")
 
-    # 3. Accessibility / Travel-Time Breakdown
-    if n_b > 0 or ths:
+    # 3. Accessibility / Travel-Time Breakdown (Route Access & Travel-Time modes)
+    if not is_cap_only and (n_b > 0 or ths):
         h.append(f"<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🚶 {_t('report_access_summary')}</h3>")
         h.append("<table cellspacing='0' style='width:100%;border-collapse:collapse;margin-top:4px'>")
         hdr = f"<tr><th {th_left}>{_t('col_threshold')}</th><th {th_style}>{_t('col_service_roads')}</th>"
@@ -290,8 +298,8 @@ def build_report_html(
             )
         h.append("</table>")
 
-    # 5. Pedshed Walkability Efficiency Ratio
-    pedshed_stats = st.get("pedshed", {})
+    # 5. Pedshed Walkability Efficiency Ratio (Route & Travel-Time modes when computed)
+    pedshed_stats = st.get("pedshed", {}) if not is_cap_only else {}
     if pedshed_stats:
         h.append(f"<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🌐 Pedshed Walkability Efficiency Ratio</h3>")
         h.append("<table cellspacing='0' style='width:100%;border-collapse:collapse;margin-top:4px'>")

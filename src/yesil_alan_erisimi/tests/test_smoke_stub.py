@@ -82,26 +82,26 @@ class TestSmoke(unittest.TestCase):
 
         # English Report (default)
         html_en = rep.build_report_html(res, params, 1.23, "EPSG:5253 Standard", lang="en")
-        self.assertIn("Reached Blocks/Bldgs", html_en)
+        self.assertIn("Reached To", html_en)
         self.assertIn("Zero Hallucination Standard", html_en)
         self.assertIn("10.1287/opre.12.3.450", html_en)
 
         # Turkish Report
         html_tr = rep.build_report_html(res, params, 1.23, "EPSG:5253 Standardı", lang="tr")
-        self.assertIn("Erişen Ada/Bina", html_tr)
+        self.assertIn("Erişen Nereye", html_tr)
         self.assertIn("%", html_tr)
 
         # Chinese Report
         html_zh = rep.build_report_html(res, params, 1.23, "EPSG:5253", lang="zh")
-        self.assertIn("可达街区/建筑", html_zh)
+        self.assertIn("可达终点", html_zh)
 
         # Spanish Report
         html_es = rep.build_report_html(res, params, 1.23, "EPSG:5253", lang="es")
-        self.assertIn("Manzanas/Edif. Alcanzados", html_es)
+        self.assertIn("Destinos Alcanzados", html_es)
 
         # Indonesian Report
         html_id = rep.build_report_html(res, params, 1.23, "EPSG:5253", lang="id")
-        self.assertIn("Blok/Bangunan Terjangkau", html_id)
+        self.assertIn("Tujuan Terjangkau", html_id)
 
         # Formatting
         self.assertEqual(rep.fmt_num(12345.678, 1, lang="tr"), "12.345,7")
@@ -112,7 +112,7 @@ class TestSmoke(unittest.TestCase):
         self.assertIn("Unreached", none_lbl)
         self.assertEqual(len(out.threshold_colors(3)), 3)
 
-    def test_blue_target_facility_symbol_capacity_and_3page_gui(self):
+    def test_isolated_outputs_from_to_and_4page_gui(self):
         out = importlib.import_module(f"{PKG}.outputs")
         g = importlib.import_module(f"{PKG}.gui_dialog")
 
@@ -128,11 +128,12 @@ class TestSmoke(unittest.TestCase):
             QgsPointXY(500000, 4250050),
             QgsPointXY(500000, 4250000),
         ]])
-        result = {
+        road_line = QgsGeometry.fromPolylineXY([QgsPointXY(500000, 4250000), QgsPointXY(500200, 4250000)])
+        base_result = {
             "thresholds": [250.0, 500.0],
             "buildings": [(1, 500100.0, 4250000.0, 10.0, 120.0, 1, 4.0)],
             "bldg_geoms": {},
-            "service": {},
+            "service": {250.0: [(1, road_line, 120.0, 1)]},
             "polygons": {},
             "circles": {},
             "park_geoms": {1: park_poly},
@@ -151,27 +152,30 @@ class TestSmoke(unittest.TestCase):
             "access_points": [(1, 500025.0, 4250000.0, 0.0)],
             "stats": {"speed_mps": 1.333, "capacity_enabled": False, "total_capacity": 0.0},
         }
-        # 1. Pure accessibility (capacity disabled) -> Blue Point #2563eb at top
-        created = out.build_layers(
-            result,
-            {"generate_polygons": False, "generate_circles": False, "add_debug": True},
+        # 1. Pure route_access -> Blue Point From layer + Route lines, NO capacity layers
+        route_res = dict(base_result, analysis_mode="route_access")
+        created_route = out.build_layers(
+            route_res,
+            {"analysis_mode": "route_access", "generate_polygons": False, "generate_circles": False, "add_debug": False},
             crs,
             proj,
-            "Test Accessibility Group",
+            "Test Route Group",
             lang="en",
         )
-        self.assertEqual(created[0], "Target Facility Allocation Summary")
-        pt_layers = proj.mapLayersByName("Target Facility Allocation Summary")
+        self.assertEqual(created_route[0], "From – Origin Points")
+        self.assertIn("Road Network Routes", created_route)
+        self.assertNotIn("From – Capacity Status", created_route)
+        pt_layers = proj.mapLayersByName("From – Origin Points")
         self.assertEqual(len(pt_layers), 1)
         sym = pt_layers[0].renderer().symbol()
         self.assertEqual(sym.color().name().lower(), "#2563eb")
         self.assertGreaterEqual(sym.size(), 5.0)
         proj.clear()
 
-        # 2. Capacity-enabled mode -> categorized Overcapacity / Within Capacity symbology
-        result_cap = dict(result)
-        result_cap["stats"] = {"speed_mps": 1.333, "capacity_enabled": True, "total_capacity": 100.0}
-        result_cap["allocations"] = {
+        # 2. Standalone capacity_only -> ONLY From Capacity Status + To Demand & Adequacy (NO road route lines!)
+        cap_res = dict(base_result, analysis_mode="capacity_only")
+        cap_res["stats"] = {"speed_mps": 1.333, "capacity_enabled": True, "total_capacity": 100.0}
+        cap_res["allocations"] = {
             1: {
                 "name": "Fac1",
                 "area_m2": 2500.0,
@@ -188,15 +192,17 @@ class TestSmoke(unittest.TestCase):
             }
         }
         created_cap = out.build_layers(
-            result_cap,
-            {"generate_polygons": False, "generate_circles": False, "add_debug": False},
+            cap_res,
+            {"analysis_mode": "capacity_only", "generate_polygons": False, "generate_circles": False, "add_debug": False},
             crs,
             proj,
             "Test Capacity Group",
             lang="en",
         )
-        self.assertEqual(created_cap[0], "Target Facility Allocation Summary")
-        cap_lyr = proj.mapLayersByName("Target Facility Allocation Summary")[0]
+        self.assertEqual(created_cap[0], "From – Capacity Status")
+        self.assertIn("To – Demand & Adequacy", created_cap)
+        self.assertNotIn("Road Network Routes", created_cap)
+        cap_lyr = proj.mapLayersByName("From – Capacity Status")[0]
         self.assertEqual(cap_lyr.renderer().classAttribute(), "Cap_Status")
         proj.clear()
 
@@ -205,11 +211,19 @@ class TestSmoke(unittest.TestCase):
         self.assertEqual(time_labels, ["0–5 min (400 m)", "5–10 min (800 m)", "10–15 min (1200 m)"])
         self.assertIn("15 min", time_none)
 
-        # 4. Verify 3-Page GUI startup (English default), MPYY preset sync, & Travel-Time speed sync
+        # 4. Verify 4-Tab GUI startup (English default), From/To labels & Nereden/Nereye in TR
         dlg = g.GreenAccessDockWidget(None)
         self.assertEqual(dlg._current_lang, "en")
         self.assertEqual(dlg.windowTitle(), "Accessibility Analysis")
-        self.assertEqual(dlg.tabs.count(), 3)
+        self.assertEqual(dlg.tabs.count(), 4)
+        self.assertIn("From", dlg.lbl_parks.text())
+        self.assertIn("To", dlg.lbl_buildings.text())
+
+        tr_idx = dlg.cmb_lang.findData("tr")
+        dlg.cmb_lang.setCurrentIndex(tr_idx)
+        self.assertIn("Nereden", dlg.lbl_parks.text())
+        self.assertIn("Nereye", dlg.lbl_buildings.text())
+
         p_idx = dlg.cmb_mpyy_preset.findData("primary_school")
         self.assertGreaterEqual(p_idx, 0)
         dlg.cmb_mpyy_preset.setCurrentIndex(p_idx)
@@ -219,7 +233,7 @@ class TestSmoke(unittest.TestCase):
         self.assertAlmostEqual(dlg.spn_tt_speed.value(), 15.0, places=1)
         dlg.close()
 
-        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.0.0
+        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.1.0
         import configparser
         cp = configparser.ConfigParser()
         meta_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "metadata.txt")
@@ -228,7 +242,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.0.0")
+        self.assertEqual(cp.get("general", "version"), "6.1.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

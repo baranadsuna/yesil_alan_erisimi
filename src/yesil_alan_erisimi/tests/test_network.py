@@ -267,6 +267,40 @@ class TestNetwork(unittest.TestCase):
         self.assertEqual(res["stats"]["per_threshold"][400.0]["buildings"], 1)
         self.assertEqual(res["stats"]["per_threshold"][800.0]["buildings"], 2)
         self.assertEqual(res["stats"]["per_threshold"][1200.0]["buildings"], 3)
+        self.assertFalse(res["stats"]["capacity_enabled"])
+
+    def test_isolated_route_access_vs_capacity_only_modes(self):
+        roads = [(1, [(0, 0), (500, 0)])]
+        parks = [{"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 500.0}]
+        blds = [(1, 200.0, 0.0, 1.0, [(200.0, 0.0)], 1000.0)]
+
+        # Pure route_access must ignore capacity scaling even if ref_capacity is supplied
+        r_route = N.analyze(
+            roads,
+            parks,
+            blds,
+            {"analysis_mode": "route_access", "thresholds": [500], "ref_capacity": 100.0, "max_snap": 50.0},
+        )
+        self.assertFalse(r_route["stats"]["capacity_enabled"])
+        self.assertIsNone(r_route["allocations"][1]["capacity"])
+
+        # Pure capacity_only enables capacity scaling deterministically
+        r_cap = N.analyze(
+            roads,
+            parks,
+            blds,
+            {
+                "analysis_mode": "capacity_only",
+                "thresholds": [500],
+                "ref_area_m2": 500.0,
+                "ref_capacity": 100.0,
+                "total_population": 250.0,
+                "max_snap": 50.0,
+            },
+        )
+        self.assertTrue(r_cap["stats"]["capacity_enabled"])
+        self.assertEqual(r_cap["allocations"][1]["cap_status"], "overcapacity")
+        self.assertAlmostEqual(r_cap["allocations"][1]["load_ratio"], 2.5, places=3)
 
 
 if __name__ == "__main__":

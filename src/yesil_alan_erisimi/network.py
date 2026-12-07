@@ -950,14 +950,18 @@ def analyze(
     stats["total_population_input"] = total_pop_input
     stats["total_dest_area_m2"] = total_dest_area
 
-    # Facility / Origin capacity setup
+    # Facility / Origin capacity setup (strictly isolated by analysis_mode)
     ref_area_param = float(params.get("ref_area_m2", 500.0) or 500.0)
     ref_cap_param = float(params.get("ref_capacity", 0.0) or 0.0)
     has_explicit_park_cap = any((float(p.get("capacity") or 0.0) > 0.0) for p in parks)
-    if "enable_capacity" in params:
-        capacity_enabled = bool(params["enable_capacity"]) and (analysis_mode != "travel_time")
+    if analysis_mode == "capacity_only":
+        capacity_enabled = True
+    elif analysis_mode in ("route_access", "travel_time"):
+        capacity_enabled = False
+    elif "enable_capacity" in params:
+        capacity_enabled = bool(params["enable_capacity"])
     else:
-        capacity_enabled = (ref_cap_param > 0.0 or has_explicit_park_cap) and (analysis_mode != "travel_time")
+        capacity_enabled = bool(ref_cap_param > 0.0 or has_explicit_park_cap)
 
     mpyy_preset = str(params.get("mpyy_preset", "custom"))
     eff_pop_for_bracket = total_pop_input if total_pop_input > 0.0 else total_w

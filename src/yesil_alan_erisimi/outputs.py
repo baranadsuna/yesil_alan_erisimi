@@ -230,11 +230,10 @@ def build_layers(
     lang: str = "en",
 ) -> List[str]:
     """
-    Generates styled, cartographically structured QGIS layers in organized sub-groups:
-      0. Top: Origin / Facility Allocation & Capacity Status (Red Overcapacity / Green Within Capacity, or Blue Point)
-      1. Network Routes & Destination Accessibility (Road Route bands + Destination Polygons/Points)
-      2. Service Catchments & Benchmark Circles (Non-overlapping Isochrones + Dashed Circles)
-      3. Optional Audit Layers (Facade Connectors, Repaired Bridges, Snap Access Points)
+    Generates clean, strictly isolated cartographic outputs per analysis mode:
+      - route_access: From points (#2563eb) + Categorized Road Routes + Reached To Blocks (+ optional isochrones/circles).
+      - capacity_only: ONLY From Capacity Status (Overcapacity Red / Within Capacity Green) + To Demand Adequacy (NO route lines/circles).
+      - travel_time: Outward From points + 5/10/15-min Travel-Time Roads + Reached To Blocks + Non-overlapping Isochrones.
     """
     proj_crs = project.crs()
     ct = None
@@ -244,13 +243,13 @@ def build_layers(
 
     ths = result["thresholds"]
     stats = result.get("stats", {})
-    is_time = (
-        result.get("analysis_mode") == "travel_time"
-        or params.get("analysis_mode") == "travel_time"
-    )
+    mode = str(result.get("analysis_mode") or params.get("analysis_mode") or "route_access")
+    is_time = mode == "travel_time"
+    is_cap_only = mode == "capacity_only"
     time_mins = result.get("time_intervals_min") or params.get("time_intervals_min") or []
     cap_active = (
-        bool(stats.get("capacity_enabled"))
+        (is_cap_only or mode == "network_capacity")
+        and bool(stats.get("capacity_enabled"))
         and float(stats.get("total_capacity", 0.0) or 0.0) > 0.0
         and not is_time
     )
@@ -278,29 +277,33 @@ def build_layers(
         created.append(layer.name())
 
     # ==================================================================
-    # 0. TOP LAYER: Origin / Facility Allocation & Capacity Summary
+    # 0. TOP LAYER: From (Origin) Layer — Always Placed First (created[0])
     # ==================================================================
     park_geoms = result.get("park_geoms", {})
     allocations = result.get("allocations", {})
     if park_geoms and allocations:
         fac_fields = [
-            ("Target_ID", "int"),
+            ("From_ID", "int"),
             ("Name", "string"),
             ("Area_ha", "double"),
             ("Capacity", "double"),
-            ("Served_Pop", "double"),
+            ("Assigned_P", "double"),
             ("Load_Ratio", "double"),
             ("Load_Pct", "double"),
             ("Cap_Diff", "double"),
             ("Cap_Status", "string"),
-            ("Served_Bld", "int"),
+            ("Served_To", "int"),
             ("Mean_Dist", "double"),
             ("FCA_Dem", "double"),
             ("FCA_R", "double"),
         ]
-        layer_name = i18n.tr(
-            "layer_origin_tt_name" if is_time else "layer_parks_summary_name", lang
-        )
+        if is_cap_only or cap_active:
+            layer_name = i18n.tr("layer_cap_from_name", lang)
+        elif is_time:
+            layer_name = i18n.tr("layer_origin_tt_name", lang)
+        else:
+            layer_name = i18n.tr("layer_parks_summary_name", lang)
+
         pt_rows = []
         poly_rows = []
         for pid, data in allocations.items():
@@ -348,7 +351,6 @@ def build_layers(
                 if geom.area() > 0:
                     poly_rows.append((_multi(QgsGeometry(geom)), list(row_attrs)))
 
-        # Status categories matching pln3113_nip style_facility_adequacy_points palette
         cap_specs = (
             ("within_capacity", "22,163,74,155", "#15803d", "0.55", "#16a34a", "4.8"),
             ("overcapacity", "220,38,38,165", "#991b1b", "0.75", "#dc2626", "6.0"),
@@ -356,7 +358,6 @@ def build_layers(
             ("unsnapped", "203,213,225,95", "#64748b", "0.40", "#cbd5e1", "3.5"),
         )
 
-        # Point layer placed at index 0 of the group
         if pt_rows:
             pt_lyr = _new_layer("Point", layer_name, out_crs, fac_fields)
             _fill(pt_lyr, pt_rows, ct)
@@ -395,7 +396,6 @@ def build_layers(
             group.insertLayer(0, pt_lyr)
             created.insert(0, pt_lyr.name())
 
-        # Optional polygon footprint right below the point layer
         if poly_rows:
             poly_lyr = _new_layer("MultiPolygon", f"{layer_name} (Polygon)", out_crs, fac_fields)
             _fill(poly_lyr, poly_rows, ct)
@@ -404,14 +404,12 @@ def build_layers(
                 for canon, fcol, ecol, ew, _mcol, _msize in cap_specs:
                     lbl = _cap_status_label(canon, lang)
                     cats_poly.append(
-                        QgsRendererCategory(
-                            lbl,
-                            QgsFillSymbol.createSimple(
-                                {"color": fcol, "outline_color": ecol, "outline_width": ew}
-                            ),
-                            lbl,
+                        QgsFillSymbol.createSimple(
+                            {"color": fcol, "outline_color": ecol, "outline_width": ew}
                         )
                     )
+                    # attach category
+                    cats_poly[-1] = QgsRendererCategory(lbl, cats_poly[-1], lbl)
                 poly_lyr.setRenderer(QgsCategorizedSymbolRenderer("Cap_Status", cats_poly))
             else:
                 sym_poly = QgsFillSymbol.createSimple(
@@ -423,8 +421,91 @@ def build_layers(
             group.insertLayer(1 if pt_rows else 0, poly_lyr)
             created.insert(1 if pt_rows else 0, poly_lyr.name())
 
+    blds = result.get("buildings", [])
+    bldg_geoms = result.get("bldg_geoms", {})
+    bldg_metrics = result.get("building_metrics", {})
+
     # ==================================================================
-    # 1. SUBGROUP 1: Road Network Routes & Destination Accessibility
+    # BRANCH A: CAPACITY ONLY (No road routes, no isochrones, no circles)
+    # ==================================================================
+    if is_cap_only:
+        if blds:
+            cap_b_fields = [
+                ("To_ID", "int"),
+                ("From_ID", "int"),
+                ("Area_m2", "double"),
+                ("Pop_AreaW", "double"),
+                ("Dist_m", "double"),
+                ("FCA_Score", "double"),
+                ("Cap_Status", "string"),
+            ]
+            c_pt_rows = []
+            c_poly_rows = []
+            for bid, x, y, w, cost, lab, snap in blds:
+                bm = bldg_metrics.get(bid, {})
+                b_area = float(bm.get("area_m2", 0.0) or 0.0)
+                fca_sc = float(bm.get("fca_score", 0.0) or 0.0)
+                fac_canon = bm.get("fac_status") or (
+                    "unsnapped" if snap is None else ("unreached" if cost is None else "within_capacity")
+                )
+                st_lbl = _cap_status_label(fac_canon, lang)
+                attrs = [
+                    bid,
+                    lab,
+                    round(b_area, 1),
+                    round(float(w), 2),
+                    None if cost is None else round(cost, 1),
+                    round(fca_sc, 5),
+                    st_lbl,
+                ]
+                c_pt_rows.append((_point(x, y), list(attrs)))
+                if bid in bldg_geoms:
+                    bg = bldg_geoms[bid]
+                    if bg is not None and not bg.isEmpty():
+                        c_poly_rows.append((_multi(QgsGeometry(bg)), list(attrs)))
+
+            cap_to_specs = (
+                ("within_capacity", "16,185,129,145", "#059669", "0.35", "#10b981", "3.0"),
+                ("overcapacity", "239,68,68,155", "#dc2626", "0.45", "#ef4444", "3.3"),
+                ("unreached", "249,115,22,115", "#c2410c", "0.35", "#f97316", "2.6"),
+                ("unsnapped", "156,163,175,90", "#64748b", "0.30", "#9ca3af", "2.2"),
+            )
+            to_cap_name = i18n.tr("layer_cap_to_name", lang)
+            if c_poly_rows:
+                to_poly_lyr = _new_layer("MultiPolygon", to_cap_name, out_crs, cap_b_fields)
+                _fill(to_poly_lyr, c_poly_rows, ct)
+                cats = [
+                    QgsRendererCategory(
+                        _cap_status_label(cn, lang),
+                        QgsFillSymbol.createSimple({"color": fc, "outline_color": ec, "outline_width": ew}),
+                        _cap_status_label(cn, lang),
+                    )
+                    for cn, fc, ec, ew, _mc, _ms in cap_to_specs
+                ]
+                to_poly_lyr.setRenderer(QgsCategorizedSymbolRenderer("Cap_Status", cats))
+                add_to_group(group, to_poly_lyr, visible=True)
+            else:
+                to_pt_lyr = _new_layer("Point", to_cap_name, out_crs, cap_b_fields)
+                _fill(to_pt_lyr, c_pt_rows, ct)
+                cats = [
+                    QgsRendererCategory(
+                        _cap_status_label(cn, lang),
+                        QgsMarkerSymbol.createSimple(
+                            {"name": "circle", "color": mc, "size": ms, "outline_color": "#ffffff", "outline_width": "0.3"}
+                        ),
+                        _cap_status_label(cn, lang),
+                    )
+                    for cn, _fc, _ec, _ew, mc, ms in cap_to_specs
+                ]
+                to_pt_lyr.setRenderer(QgsCategorizedSymbolRenderer("Cap_Status", cats))
+                add_to_group(group, to_pt_lyr, visible=True)
+
+        if params.get("add_debug", False):
+            _add_debug_group(result, params, out_crs, ct, group, add_to_group, lang)
+        return created
+
+    # ==================================================================
+    # BRANCH B: ROUTE ACCESS & TRAVEL-TIME (Clean Routes & Reached Blocks)
     # ==================================================================
     grp_route_title = i18n.tr(
         "subgroup_tt_route_name" if is_time else "subgroup_route_name", lang, band_summary
@@ -467,35 +548,33 @@ def build_layers(
                 ("Threshold_m", "double"),
                 ("Band", "string"),
                 ("Dist_m", "double"),
-                ("Target_ID", "int"),
+                ("From_ID", "int"),
             ],
         )
         _fill(route_lyr, road_band_rows, ct)
-        road_cats = []
-        for lbl, col in zip(labels, colors):
-            sym_line = QgsLineSymbol.createSimple(
-                {"line_color": col, "line_width": "1.8", "capstyle": "round", "joinstyle": "round"}
+        road_cats = [
+            QgsRendererCategory(
+                lbl,
+                QgsLineSymbol.createSimple(
+                    {"line_color": col, "line_width": "1.8", "capstyle": "round", "joinstyle": "round"}
+                ),
+                lbl,
             )
-            road_cats.append(QgsRendererCategory(lbl, sym_line, lbl))
+            for lbl, col in zip(labels, colors)
+        ]
         route_lyr.setRenderer(QgsCategorizedSymbolRenderer("Band", road_cats))
         add_to_group(grp_route, route_lyr, visible=True)
 
-    # 1B. Destination Blocks / Buildings (Polygons + Points when Polygons exist)
-    blds = result.get("buildings", [])
-    bldg_geoms = result.get("bldg_geoms", {})
-    bldg_metrics = result.get("building_metrics", {})
+    # 1B. Destination (To) Blocks / Buildings
     if blds:
         spd = stats.get("speed_mps") or (4.8 * 1000.0 / 3600.0)
         b_fields = [
-            ("Bldg_ID", "int"),
-            ("Target_ID", "int"),
+            ("To_ID", "int"),
+            ("From_ID", "int"),
             ("Area_m2", "double"),
-            ("Pop_AreaW", "double"),
             ("Dist_m", "double"),
             ("Time_min", "double"),
             ("Class", "string"),
-            ("FCA_Score", "double"),
-            ("Fac_Status", "string"),
             ("Snap_m", "double"),
         ]
         if is_time and len(time_mins) == len(ths):
@@ -507,7 +586,7 @@ def build_layers(
 
         pt_rows = []
         poly_rows = []
-        for bid, x, y, w, cost, lab, snap in blds:
+        for bid, x, y, _w, cost, lab, snap in blds:
             if snap is None:
                 cls = nosnap_lbl
             elif cost is None:
@@ -520,20 +599,13 @@ def build_layers(
                         break
             bm = bldg_metrics.get(bid, {})
             b_area = float(bm.get("area_m2", 0.0) or 0.0)
-            fca_sc = float(bm.get("fca_score", 0.0) or 0.0)
-            fac_canon = bm.get("fac_status", "within_capacity" if cost is not None else "unreached")
-            fac_st_lbl = _cap_status_label(fac_canon, lang) if cap_active else cls
-
             attrs = [
                 bid,
                 lab,
                 round(b_area, 1),
-                round(float(w), 2),
                 None if cost is None else round(cost, 1),
                 None if (cost is None or not spd) else round(cost / spd / 60.0, 1),
                 cls,
-                round(fca_sc, 5),
-                fac_st_lbl,
                 None if snap is None else round(snap, 1),
             ]
             attrs += [1 if (cost is not None and cost <= t) else 0 for t in ths]
@@ -559,7 +631,7 @@ def build_layers(
         add_to_group(grp_route, pt_bldg_lyr, visible=(not poly_rows))
 
     # ==================================================================
-    # 2. SUBGROUP 2: Non-Overlapping Isochrones & Benchmark Circles
+    # 2. SUBGROUP 2 (Optional): Non-Overlapping Isochrones & Circles
     # ==================================================================
     polygons_dict = result.get("polygons", {}) if params.get("generate_polygons", True) else {}
     circles_dict = result.get("circles", {}) if params.get("generate_circles", True) else {}
@@ -569,7 +641,6 @@ def build_layers(
         )
         grp_catch = group.addGroup(grp_catch_title)
 
-        # 2A. Non-overlapping Isochrones (single categorized layer; outer rings first, inner on top)
         if polygons_dict:
             prev_iso_geom = None
             ring_items = []
@@ -613,7 +684,6 @@ def build_layers(
                 iso_lyr.setRenderer(QgsCategorizedSymbolRenderer("Band", iso_cats))
                 add_to_group(grp_catch, iso_lyr, visible=True)
 
-        # 2B. Dashed Benchmark Euclidean Circles (single categorized layer)
         if circles_dict:
             circ_rows = []
             circ_cats = []
@@ -646,90 +716,100 @@ def build_layers(
     # 3. SUBGROUP 3 (OPTIONAL): Audit & Debug Layers
     # ==================================================================
     if params.get("add_debug", False):
-        has_debug = bool(
-            result.get("building_connectors") or result.get("bridges") or result.get("access_points")
-        )
-        if has_debug:
-            grp_extra = group.addGroup(i18n.tr("subgroup_extra_name", lang))
-            grp_extra.setExpanded(False)
-
-            if result.get("building_connectors"):
-                conn_rows = []
-                for bid, _cx, _cy, fx, fy, qx, qy, cost, lab, snap_d in result["building_connectors"]:
-                    if snap_d is not None and snap_d > 0.05:
-                        conn_rows.append((
-                            QgsGeometry.fromPolylineXY([QgsPointXY(fx, fy), QgsPointXY(qx, qy)]),
-                            [bid, lab, None if cost is None else round(cost, 1), round(snap_d, 1)],
-                        ))
-                if conn_rows:
-                    layer_name = i18n.tr("layer_connectors_name", lang)
-                    lyr = _new_layer(
-                        "LineString",
-                        layer_name,
-                        out_crs,
-                        [("Bldg_ID", "int"), ("Target_ID", "int"), ("Dist_m", "double"), ("Snap_m", "double")],
-                    )
-                    _fill(lyr, conn_rows, ct)
-                    lyr.setRenderer(
-                        QgsSingleSymbolRenderer(
-                            QgsLineSymbol.createSimple(
-                                {"line_color": "#c2410c", "line_width": "0.7", "line_style": "dot"}
-                            )
-                        )
-                    )
-                    add_to_group(grp_extra, lyr, visible=False)
-
-            if result.get("bridges"):
-                layer_name = i18n.tr("layer_bridges_name", lang)
-                lyr = _new_layer(
-                    "LineString",
-                    layer_name,
-                    out_crs,
-                    [("Length_m", "double"), ("Bridge_Type", "string")],
-                )
-                rows = [
-                    (
-                        QgsGeometry.fromPolylineXY([QgsPointXY(x1, y1), QgsPointXY(x2, y2)]),
-                        [round(L, 2), "node-node" if kind == "node" else "T-junction"],
-                    )
-                    for x1, y1, x2, y2, L, kind in result["bridges"]
-                ]
-                _fill(lyr, rows, ct)
-                lyr.setRenderer(
-                    QgsSingleSymbolRenderer(
-                        QgsLineSymbol.createSimple(
-                            {"line_color": "#d97706", "line_width": "1.3", "line_style": "dash"}
-                        )
-                    )
-                )
-                add_to_group(grp_extra, lyr, visible=False)
-
-            if result.get("access_points"):
-                layer_name = i18n.tr("layer_access_points_name", lang)
-                lyr = _new_layer(
-                    "Point",
-                    layer_name,
-                    out_crs,
-                    [("Target_ID", "int"), ("Snap_m", "double")],
-                )
-                rows = [
-                    (_point(px, py), [pid, round(off, 1)])
-                    for pid, px, py, off in result["access_points"]
-                ]
-                _fill(lyr, rows, ct)
-                lyr.setRenderer(
-                    QgsSingleSymbolRenderer(
-                        QgsMarkerSymbol.createSimple(
-                            {
-                                "name": "circle",
-                                "color": "#3b82f6",
-                                "size": "3.2",
-                                "outline_color": "#ffffff",
-                                "outline_width": "0.5",
-                            }
-                        )
-                    )
-                )
-                add_to_group(grp_extra, lyr, visible=False)
+        _add_debug_group(result, params, out_crs, ct, group, add_to_group, lang)
 
     return created
+
+
+def _add_debug_group(
+    result: Dict[str, Any],
+    params: Dict[str, Any],
+    out_crs: Any,
+    ct: Any,
+    group: Any,
+    add_to_group: Any,
+    lang: str,
+) -> None:
+    has_debug = bool(
+        result.get("building_connectors") or result.get("bridges") or result.get("access_points")
+    )
+    if not has_debug:
+        return
+    grp_extra = group.addGroup(i18n.tr("subgroup_extra_name", lang))
+    grp_extra.setExpanded(False)
+
+    if result.get("building_connectors"):
+        conn_rows = []
+        for bid, _cx, _cy, fx, fy, qx, qy, cost, lab, snap_d in result["building_connectors"]:
+            if snap_d is not None and snap_d > 0.05:
+                conn_rows.append((
+                    QgsGeometry.fromPolylineXY([QgsPointXY(fx, fy), QgsPointXY(qx, qy)]),
+                    [bid, lab, None if cost is None else round(cost, 1), round(snap_d, 1)],
+                ))
+        if conn_rows:
+            lyr = _new_layer(
+                "LineString",
+                i18n.tr("layer_connectors_name", lang),
+                out_crs,
+                [("To_ID", "int"), ("From_ID", "int"), ("Dist_m", "double"), ("Snap_m", "double")],
+            )
+            _fill(lyr, conn_rows, ct)
+            lyr.setRenderer(
+                QgsSingleSymbolRenderer(
+                    QgsLineSymbol.createSimple(
+                        {"line_color": "#c2410c", "line_width": "0.7", "line_style": "dot"}
+                    )
+                )
+            )
+            add_to_group(grp_extra, lyr, visible=False)
+
+    if result.get("bridges"):
+        lyr = _new_layer(
+            "LineString",
+            i18n.tr("layer_bridges_name", lang),
+            out_crs,
+            [("Length_m", "double"), ("Bridge_Type", "string")],
+        )
+        rows = [
+            (
+                QgsGeometry.fromPolylineXY([QgsPointXY(x1, y1), QgsPointXY(x2, y2)]),
+                [round(L, 2), "node-node" if kind == "node" else "T-junction"],
+            )
+            for x1, y1, x2, y2, L, kind in result["bridges"]
+        ]
+        _fill(lyr, rows, ct)
+        lyr.setRenderer(
+            QgsSingleSymbolRenderer(
+                QgsLineSymbol.createSimple(
+                    {"line_color": "#d97706", "line_width": "1.3", "line_style": "dash"}
+                )
+            )
+        )
+        add_to_group(grp_extra, lyr, visible=False)
+
+    if result.get("access_points"):
+        lyr = _new_layer(
+            "Point",
+            i18n.tr("layer_access_points_name", lang),
+            out_crs,
+            [("From_ID", "int"), ("Snap_m", "double")],
+        )
+        rows = [
+            (_point(px, py), [pid, round(off, 1)])
+            for pid, px, py, off in result["access_points"]
+        ]
+        _fill(lyr, rows, ct)
+        lyr.setRenderer(
+            QgsSingleSymbolRenderer(
+                QgsMarkerSymbol.createSimple(
+                    {
+                        "name": "circle",
+                        "color": "#3b82f6",
+                        "size": "3.2",
+                        "outline_color": "#ffffff",
+                        "outline_width": "0.5",
+                    }
+                )
+            )
+        )
+        add_to_group(grp_extra, lyr, visible=False)
