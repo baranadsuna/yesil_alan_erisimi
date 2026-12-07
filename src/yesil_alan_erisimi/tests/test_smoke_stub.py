@@ -112,7 +112,7 @@ class TestSmoke(unittest.TestCase):
         self.assertIn("Unreached", none_lbl)
         self.assertEqual(len(out.threshold_colors(3)), 3)
 
-    def test_blue_target_facility_symbol_and_english_gui(self):
+    def test_blue_target_facility_symbol_capacity_and_3page_gui(self):
         out = importlib.import_module(f"{PKG}.outputs")
         g = importlib.import_module(f"{PKG}.gui_dialog")
 
@@ -137,13 +137,21 @@ class TestSmoke(unittest.TestCase):
             "circles": {},
             "park_geoms": {1: park_poly},
             "allocations": {
-                1: {"area_m2": 2500.0, "buildings": 1, "weight": 10.0, "mean_dist": 120.0}
+                1: {
+                    "name": "Fac1",
+                    "area_m2": 2500.0,
+                    "buildings": 1,
+                    "weight": 10.0,
+                    "mean_dist": 120.0,
+                    "cap_status": "within_capacity",
+                }
             },
             "building_connectors": [],
             "bridges": [],
             "access_points": [(1, 500025.0, 4250000.0, 0.0)],
-            "stats": {"speed_mps": 1.333},
+            "stats": {"speed_mps": 1.333, "capacity_enabled": False, "total_capacity": 0.0},
         }
+        # 1. Pure accessibility (capacity disabled) -> Blue Point #2563eb at top
         created = out.build_layers(
             result,
             {"generate_polygons": False, "generate_circles": False, "add_debug": True},
@@ -152,7 +160,6 @@ class TestSmoke(unittest.TestCase):
             "Test Accessibility Group",
             lang="en",
         )
-        # First layer at the top of the group must be the Target Facility Blue Point layer
         self.assertEqual(created[0], "Target Facility Allocation Summary")
         pt_layers = proj.mapLayersByName("Target Facility Allocation Summary")
         self.assertEqual(len(pt_layers), 1)
@@ -161,13 +168,58 @@ class TestSmoke(unittest.TestCase):
         self.assertGreaterEqual(sym.size(), 5.0)
         proj.clear()
 
-        # Verify default GUI startup language is English ("en")
+        # 2. Capacity-enabled mode -> categorized Overcapacity / Within Capacity symbology
+        result_cap = dict(result)
+        result_cap["stats"] = {"speed_mps": 1.333, "capacity_enabled": True, "total_capacity": 100.0}
+        result_cap["allocations"] = {
+            1: {
+                "name": "Fac1",
+                "area_m2": 2500.0,
+                "buildings": 1,
+                "weight": 200.0,
+                "capacity": 100.0,
+                "load_ratio": 2.0,
+                "load_pct": 200.0,
+                "cap_diff": 100.0,
+                "cap_status": "overcapacity",
+                "mean_dist": 120.0,
+                "catchment_demand": 180.0,
+                "supply_ratio_r": 0.55,
+            }
+        }
+        created_cap = out.build_layers(
+            result_cap,
+            {"generate_polygons": False, "generate_circles": False, "add_debug": False},
+            crs,
+            proj,
+            "Test Capacity Group",
+            lang="en",
+        )
+        self.assertEqual(created_cap[0], "Target Facility Allocation Summary")
+        cap_lyr = proj.mapLayersByName("Target Facility Allocation Summary")[0]
+        self.assertEqual(cap_lyr.renderer().classAttribute(), "Cap_Status")
+        proj.clear()
+
+        # 3. Outward Travel-Time mode -> 0-5 min, 5-10 min, 10-15 min labels
+        time_labels, time_none, _ = out.time_class_labels([5, 10, 15], [400.0, 800.0, 1200.0], lang="en")
+        self.assertEqual(time_labels, ["0–5 min (400 m)", "5–10 min (800 m)", "10–15 min (1200 m)"])
+        self.assertIn("15 min", time_none)
+
+        # 4. Verify 3-Page GUI startup (English default), MPYY preset sync, & Travel-Time speed sync
         dlg = g.GreenAccessDockWidget(None)
         self.assertEqual(dlg._current_lang, "en")
         self.assertEqual(dlg.windowTitle(), "Accessibility Analysis")
+        self.assertEqual(dlg.tabs.count(), 3)
+        p_idx = dlg.cmb_mpyy_preset.findData("primary_school")
+        self.assertGreaterEqual(p_idx, 0)
+        dlg.cmb_mpyy_preset.setCurrentIndex(p_idx)
+        self.assertAlmostEqual(dlg.spn_ref_area.value(), 5000.0, places=1)
+        b_idx = dlg.cmb_travel_mode.findData("bike")
+        dlg.cmb_travel_mode.setCurrentIndex(b_idx)
+        self.assertAlmostEqual(dlg.spn_tt_speed.value(), 15.0, places=1)
         dlg.close()
 
-        # Verify metadata.txt passes strict QGIS ConfigParser interpolation check
+        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.0.0
         import configparser
         cp = configparser.ConfigParser()
         meta_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "metadata.txt")
@@ -176,6 +228,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
+        self.assertEqual(cp.get("general", "version"), "6.0.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

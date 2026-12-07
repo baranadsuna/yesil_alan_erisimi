@@ -27,7 +27,25 @@ from . import i18n
 from . import network as net
 from .compat import meters_unit, task_can_cancel
 
-LOG_TAG = "GreenSpaceAccessibility"
+LOG_TAG = "AccessibilityAnalysis"
+
+
+def _parse_optional_float(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    is_null = getattr(val, "isNull", None)
+    if callable(is_null) and is_null():
+        return None
+    text = str(val).strip()
+    if text == "" or text.upper() == "NULL":
+        return None
+    try:
+        num = float(text.replace(",", ".")) if isinstance(val, str) else float(val)
+    except (TypeError, ValueError):
+        return None
+    if num != num:
+        return None
+    return num
 
 
 def log(msg: str, level: Any = None) -> None:
@@ -113,7 +131,13 @@ class AnalysisTask(QgsTask):
         src = inp["source"]
         req = QgsFeatureRequest()
         req.setDestinationCrs(self.calc_crs, self.ctx)
-        attrs = [inp["field"]] if (with_field and inp.get("field")) else []
+        attrs: List[str] = []
+        if with_field:
+            if inp.get("field"):
+                attrs.append(inp["field"])
+            for f in (inp.get("fields") or ()):
+                if f and f not in attrs:
+                    attrs.append(f)
         req.setSubsetOfAttributes(attrs, src.fields())
         if inp.get("fids") is not None:
             req.setFilterFids(inp["fids"])
@@ -140,10 +164,14 @@ class AnalysisTask(QgsTask):
 
     def _read_parks(self) -> List[Dict[str, Any]]:
         parks = []
+        inp = self.inputs["parks"]
         boundary = self.params.get("origin_mode", "boundary") == "boundary"
         min_area = float(self.params.get("min_area", 0.0))
+        cap_field = inp.get("cap_field")
+        name_field = inp.get("name_field")
+        use_fields = bool(cap_field or name_field)
 
-        for k, feat in enumerate(self._request(self.inputs["parks"])):
+        for k, feat in enumerate(self._request(inp, with_field=use_fields)):
             if k % 200 == 0 and self.isCanceled():
                 raise net.Cancelled()
             geom = feat.geometry()
@@ -175,16 +203,36 @@ class AnalysisTask(QgsTask):
             else:
                 ring = [(v.x(), v.y()) for v in geom.vertices()] or [(pt.x(), pt.y())]
 
+            cap_val: Optional[float] = None
+            if cap_field:
+                try:
+                    parsed_cap = _parse_optional_float(feat[cap_field])
+                    if parsed_cap is not None and parsed_cap > 0.0:
+                        cap_val = parsed_cap
+                except Exception:
+                    cap_val = None
+
+            name_val: Optional[str] = None
+            if name_field:
+                try:
+                    raw_nm = feat[name_field]
+                    if raw_nm is not None and str(raw_nm).strip() and str(raw_nm).strip().upper() != "NULL":
+                        name_val = str(raw_nm).strip()
+                except Exception:
+                    name_val = None
+
             self._park_geoms[feat.id()] = QgsGeometry(geom)
             parks.append({
                 "id": feat.id(),
                 "centroid": (pt.x(), pt.y()),
                 "ring": ring,
                 "area_m2": p_area,
+                "capacity": cap_val,
+                "name": name_val,
             })
         return parks
 
-    def _read_buildings(self) -> List[Tuple[Any, float, float, float, List[Tuple[float, float]]]]:
+    def _read_buildings(self) -> List[Tuple[Any, float, float, float, List[Tuple[float, float]], float]]:
         inp = self.inputs.get("buildings")
         if not inp:
             return []
@@ -196,9 +244,10 @@ class AnalysisTask(QgsTask):
             geom = feat.geometry()
             if geom is None or geom.isNull() or geom.isEmpty():
                 continue
+            b_area = float(geom.area()) if (geom.isGeosValid() and geom.area() > 0) else 0.0
             c = geom.centroid()
             try:
-                if geom.area() > 0 and not geom.contains(c):
+                if b_area > 0 and not geom.contains(c):
                     c = geom.pointOnSurface()
             except Exception:
                 pass
@@ -209,7 +258,7 @@ class AnalysisTask(QgsTask):
             # Extract dense facade points along the block/building perimeter
             facade_pts: List[Tuple[float, float]] = []
             try:
-                if geom.area() > 0:
+                if b_area > 0:
                     self._bldg_geoms[feat.id()] = QgsGeometry(geom)
                     dg = geom.densifyByDistance(5.0)
                     facade_pts = [(v.x(), v.y()) for v in dg.vertices()]
@@ -222,15 +271,13 @@ class AnalysisTask(QgsTask):
 
             w = 1.0
             if field:
+                parsed_w = None
                 try:
-                    val = feat[field]
-                    if val is not None:
-                        w = float(val)
-                        if w != w or w < 0:
-                            w = 0.0
+                    parsed_w = _parse_optional_float(feat[field])
                 except Exception:
-                    w = 0.0
-            out.append((feat.id(), pt.x(), pt.y(), w, facade_pts))
+                    parsed_w = None
+                w = parsed_w if (parsed_w is not None and parsed_w >= 0.0) else 0.0
+            out.append((feat.id(), pt.x(), pt.y(), w, facade_pts, b_area))
         return out
 
     def run(self) -> bool:

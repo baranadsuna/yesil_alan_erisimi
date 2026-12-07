@@ -27,16 +27,19 @@ from . import i18n
 from .compat import make_field
 from .report import fmt_m
 
-# Color ramp from high walkability (vibrant green) to far / unreached (red/gray)
+# Harmonious, high-readability cartographic palettes aligned with clean planning symbology
 RAMP = ["#16a34a", "#65a30d", "#eab308", "#f97316", "#dc2626"]
+ROUTE_RAMP = ["#10b981", "#84cc16", "#eab308", "#f97316", "#ef4444"]
+TIME_RAMP = ["#10b981", "#06b6d4", "#f59e0b", "#f97316", "#ef4444"]
 NO_ACCESS = "#dc2626"
 NO_SNAP = "#9ca3af"
 
 
-def threshold_colors(n: int) -> List[str]:
+def threshold_colors(n: int, palette: List[str] | None = None) -> List[str]:
+    pal = palette or RAMP
     if n <= 1:
-        return [RAMP[0]]
-    return [RAMP[int(round(i * (len(RAMP) - 1) / float(n - 1)))] for i in range(n)]
+        return [pal[0]]
+    return [pal[int(round(i * (len(pal) - 1) / float(n - 1)))] for i in range(n)]
 
 
 def class_labels(thresholds: List[float], lang: str = "en") -> Tuple[List[str], str, str]:
@@ -64,6 +67,33 @@ def class_labels(thresholds: List[float], lang: str = "en") -> Tuple[List[str], 
         "id": "Tidak tersambung ke jalan",
     }.get(lang, "Unsnapped to Road Network")
 
+    return labels, no_access_suffix, no_snap_str
+
+
+def time_class_labels(
+    minutes_list: List[float],
+    thresholds_m: List[float],
+    lang: str = "en",
+) -> Tuple[List[str], str, str]:
+    unit_min = {"en": "min", "tr": "dk", "zh": "分钟", "es": "min", "id": "mnt"}.get(lang, "min")
+    labels, prev = [], 0.0
+    for m, d_m in zip(minutes_list, thresholds_m):
+        if prev == 0.0:
+            labels.append(f"0–{fmt_m(m)} {unit_min} ({fmt_m(round(d_m))} m)")
+        else:
+            labels.append(f"{fmt_m(prev)}–{fmt_m(m)} {unit_min} ({fmt_m(round(d_m))} m)")
+        prev = m
+
+    last_m = fmt_m(minutes_list[-1]) if minutes_list else "?"
+    no_access_suffix = {
+        "en": f"> {last_m} min (Unreached)",
+        "tr": f"> {last_m} dk (Erişim Dışı)",
+        "zh": f"> {last_m} 分钟 (不可达)",
+        "es": f"> {last_m} min (Sin acceso)",
+        "id": f"> {last_m} mnt (Di luar jangkauan)",
+    }.get(lang, f"> {last_m} min (Unreached)")
+
+    _, _, no_snap_str = class_labels(thresholds_m or [500.0], lang=lang)
     return labels, no_access_suffix, no_snap_str
 
 
@@ -106,6 +136,91 @@ def _point(x: float, y: float) -> QgsGeometry:
     return QgsGeometry.fromPointXY(QgsPointXY(x, y))
 
 
+def _cap_status_label(canonical: str, lang: str = "en") -> str:
+    key_map = {
+        "within_capacity": "status_cap_within_cat",
+        "overcapacity": "status_cap_over_cat",
+        "unused": "status_cap_unused_cat",
+        "unsnapped": "status_cap_unsnapped_cat",
+        "unreached": "status_unreached_cat",
+    }
+    return i18n.tr(key_map.get(canonical, "status_well_connected"), lang)
+
+
+def _make_bldg_poly_renderer(
+    attr_name: str,
+    labels: List[str],
+    colors: List[str],
+    none_lbl: str,
+    nosnap_lbl: str | None = None,
+) -> QgsCategorizedSymbolRenderer:
+    poly_cats = []
+    for lbl, col in zip(labels, colors):
+        sym = QgsFillSymbol.createSimple(
+            {"color": col, "outline_color": "#1e293b", "outline_width": "0.28"}
+        )
+        sym.setOpacity(0.65)
+        poly_cats.append(QgsRendererCategory(lbl, sym, lbl))
+    sym_none = QgsFillSymbol.createSimple(
+        {"color": NO_ACCESS, "outline_color": "#1e293b", "outline_width": "0.25"}
+    )
+    sym_none.setOpacity(0.42)
+    poly_cats.append(QgsRendererCategory(none_lbl, sym_none, none_lbl))
+    if nosnap_lbl:
+        sym_nosnap = QgsFillSymbol.createSimple(
+            {"color": NO_SNAP, "outline_color": "#475569", "outline_width": "0.25"}
+        )
+        sym_nosnap.setOpacity(0.35)
+        poly_cats.append(QgsRendererCategory(nosnap_lbl, sym_nosnap, nosnap_lbl))
+    return QgsCategorizedSymbolRenderer(attr_name, poly_cats)
+
+
+def _make_bldg_point_renderer(
+    attr_name: str,
+    labels: List[str],
+    colors: List[str],
+    none_lbl: str,
+    nosnap_lbl: str | None = None,
+) -> QgsCategorizedSymbolRenderer:
+    cats = []
+    for lbl, col in zip(labels, colors):
+        cats.append(
+            QgsRendererCategory(
+                lbl,
+                QgsMarkerSymbol.createSimple(
+                    {
+                        "name": "circle",
+                        "color": col,
+                        "size": "2.8",
+                        "outline_color": "#ffffff",
+                        "outline_width": "0.35",
+                    }
+                ),
+                lbl,
+            )
+        )
+    cats.append(
+        QgsRendererCategory(
+            none_lbl,
+            QgsMarkerSymbol.createSimple(
+                {"name": "circle", "color": NO_ACCESS, "size": "2.4", "outline_style": "no"}
+            ),
+            none_lbl,
+        )
+    )
+    if nosnap_lbl:
+        cats.append(
+            QgsRendererCategory(
+                nosnap_lbl,
+                QgsMarkerSymbol.createSimple(
+                    {"name": "circle", "color": NO_SNAP, "size": "2.0", "outline_style": "no"}
+                ),
+                nosnap_lbl,
+            )
+        )
+    return QgsCategorizedSymbolRenderer(attr_name, cats)
+
+
 def build_layers(
     result: Dict[str, Any],
     params: Dict[str, Any],
@@ -114,7 +229,13 @@ def build_layers(
     group_title: str,
     lang: str = "en",
 ) -> List[str]:
-    """Generates styled vector memory layers and adds them to the project."""
+    """
+    Generates styled, cartographically structured QGIS layers in organized sub-groups:
+      0. Top: Origin / Facility Allocation & Capacity Status (Red Overcapacity / Green Within Capacity, or Blue Point)
+      1. Network Routes & Destination Accessibility (Road Route bands + Destination Polygons/Points)
+      2. Service Catchments & Benchmark Circles (Non-overlapping Isochrones + Dashed Circles)
+      3. Optional Audit Layers (Facade Connectors, Repaired Bridges, Snap Access Points)
+    """
     proj_crs = project.crs()
     ct = None
     if calc_crs.isValid() and proj_crs.isValid() and calc_crs != proj_crs:
@@ -122,41 +243,270 @@ def build_layers(
     out_crs = proj_crs if proj_crs.isValid() else calc_crs
 
     ths = result["thresholds"]
-    colors = threshold_colors(len(ths))
+    stats = result.get("stats", {})
+    is_time = (
+        result.get("analysis_mode") == "travel_time"
+        or params.get("analysis_mode") == "travel_time"
+    )
+    time_mins = result.get("time_intervals_min") or params.get("time_intervals_min") or []
+    cap_active = (
+        bool(stats.get("capacity_enabled"))
+        and float(stats.get("total_capacity", 0.0) or 0.0) > 0.0
+        and not is_time
+    )
+
+    if is_time and len(time_mins) == len(ths):
+        colors = threshold_colors(len(ths), TIME_RAMP)
+        labels, none_lbl, nosnap_lbl = time_class_labels(time_mins, ths, lang=lang)
+        band_summary = " / ".join(f"{fmt_m(m)}" for m in time_mins) + (
+            " dk" if lang == "tr" else " min"
+        )
+    else:
+        colors = threshold_colors(len(ths), ROUTE_RAMP)
+        labels, none_lbl, nosnap_lbl = class_labels(ths, lang=lang)
+        band_summary = " / ".join(fmt_m(t) for t in ths) + " m"
+
     root = project.layerTreeRoot()
     group = root.insertGroup(0, group_title)
-    created = []
+    created: List[str] = []
 
-    def add(layer: QgsVectorLayer) -> None:
+    def add_to_group(target_grp: Any, layer: QgsVectorLayer, visible: bool = True) -> None:
         project.addMapLayer(layer, False)
-        group.addLayer(layer)
+        node = target_grp.addLayer(layer)
+        if node is not None and not visible:
+            node.setItemVisibilityChecked(False)
         created.append(layer.name())
 
-    # 1. Building / Block Accessibility Results (Points + Colored Polygons)
+    # ==================================================================
+    # 0. TOP LAYER: Origin / Facility Allocation & Capacity Summary
+    # ==================================================================
+    park_geoms = result.get("park_geoms", {})
+    allocations = result.get("allocations", {})
+    if park_geoms and allocations:
+        fac_fields = [
+            ("Target_ID", "int"),
+            ("Name", "string"),
+            ("Area_ha", "double"),
+            ("Capacity", "double"),
+            ("Served_Pop", "double"),
+            ("Load_Ratio", "double"),
+            ("Load_Pct", "double"),
+            ("Cap_Diff", "double"),
+            ("Cap_Status", "string"),
+            ("Served_Bld", "int"),
+            ("Mean_Dist", "double"),
+            ("FCA_Dem", "double"),
+            ("FCA_R", "double"),
+        ]
+        layer_name = i18n.tr(
+            "layer_origin_tt_name" if is_time else "layer_parks_summary_name", lang
+        )
+        pt_rows = []
+        poly_rows = []
+        for pid, data in allocations.items():
+            geom = park_geoms.get(pid)
+            if geom and not geom.isEmpty():
+                p_area_ha = round(float(data.get("area_m2", 0.0)) / 10000.0, 2)
+                blds_cnt = int(data.get("buildings", 0))
+                mean_d = data.get("mean_dist")
+                served_pop = round(float(data.get("weight", 0.0)), 1)
+                cap_val = data.get("capacity")
+                load_r = data.get("load_ratio")
+                load_pct = data.get("load_pct")
+                cap_diff = data.get("cap_diff")
+                canonical_st = data.get("cap_status") or (
+                    "within_capacity" if blds_cnt > 0 else "unused"
+                )
+                status_str = (
+                    _cap_status_label(canonical_st, lang)
+                    if cap_active
+                    else (
+                        i18n.tr("status_well_connected", lang)
+                        if blds_cnt > 0
+                        else i18n.tr("status_isolated", lang)
+                    )
+                )
+                row_attrs = [
+                    pid,
+                    str(data.get("name") or f"#{pid}"),
+                    p_area_ha,
+                    None if cap_val is None else round(float(cap_val), 1),
+                    served_pop,
+                    None if load_r is None else round(float(load_r), 3),
+                    None if load_pct is None else round(float(load_pct), 1),
+                    None if cap_diff is None else round(float(cap_diff), 1),
+                    status_str,
+                    blds_cnt,
+                    None if mean_d is None else round(float(mean_d), 1),
+                    round(float(data.get("catchment_demand", 0.0)), 1),
+                    round(float(data.get("supply_ratio_r", 0.0)), 5),
+                ]
+                c = geom.centroid()
+                if c and not c.isEmpty():
+                    pt = c.asPoint()
+                    pt_rows.append((_point(pt.x(), pt.y()), list(row_attrs)))
+                if geom.area() > 0:
+                    poly_rows.append((_multi(QgsGeometry(geom)), list(row_attrs)))
+
+        # Status categories matching pln3113_nip style_facility_adequacy_points palette
+        cap_specs = (
+            ("within_capacity", "22,163,74,155", "#15803d", "0.55", "#16a34a", "4.8"),
+            ("overcapacity", "220,38,38,165", "#991b1b", "0.75", "#dc2626", "6.0"),
+            ("unused", "100,116,139,120", "#475569", "0.45", "#64748b", "3.8"),
+            ("unsnapped", "203,213,225,95", "#64748b", "0.40", "#cbd5e1", "3.5"),
+        )
+
+        # Point layer placed at index 0 of the group
+        if pt_rows:
+            pt_lyr = _new_layer("Point", layer_name, out_crs, fac_fields)
+            _fill(pt_lyr, pt_rows, ct)
+            if cap_active:
+                cats_pt = []
+                for canon, _fcol, _ecol, _ew, mcol, msize in cap_specs:
+                    lbl = _cap_status_label(canon, lang)
+                    cats_pt.append(
+                        QgsRendererCategory(
+                            lbl,
+                            QgsMarkerSymbol.createSimple(
+                                {
+                                    "name": "circle",
+                                    "color": mcol,
+                                    "size": msize,
+                                    "outline_color": "#ffffff",
+                                    "outline_width": "0.8",
+                                }
+                            ),
+                            lbl,
+                        )
+                    )
+                pt_lyr.setRenderer(QgsCategorizedSymbolRenderer("Cap_Status", cats_pt))
+            else:
+                sym_pt = QgsMarkerSymbol.createSimple(
+                    {
+                        "name": "circle",
+                        "color": "#2563eb",
+                        "size": "5.6",
+                        "outline_color": "#ffffff",
+                        "outline_width": "0.8",
+                    }
+                )
+                pt_lyr.setRenderer(QgsSingleSymbolRenderer(sym_pt))
+            project.addMapLayer(pt_lyr, False)
+            group.insertLayer(0, pt_lyr)
+            created.insert(0, pt_lyr.name())
+
+        # Optional polygon footprint right below the point layer
+        if poly_rows:
+            poly_lyr = _new_layer("MultiPolygon", f"{layer_name} (Polygon)", out_crs, fac_fields)
+            _fill(poly_lyr, poly_rows, ct)
+            if cap_active:
+                cats_poly = []
+                for canon, fcol, ecol, ew, _mcol, _msize in cap_specs:
+                    lbl = _cap_status_label(canon, lang)
+                    cats_poly.append(
+                        QgsRendererCategory(
+                            lbl,
+                            QgsFillSymbol.createSimple(
+                                {"color": fcol, "outline_color": ecol, "outline_width": ew}
+                            ),
+                            lbl,
+                        )
+                    )
+                poly_lyr.setRenderer(QgsCategorizedSymbolRenderer("Cap_Status", cats_poly))
+            else:
+                sym_poly = QgsFillSymbol.createSimple(
+                    {"color": "#3b82f6", "outline_color": "#1d4ed8", "outline_width": "0.6"}
+                )
+                sym_poly.setOpacity(0.40)
+                poly_lyr.setRenderer(QgsSingleSymbolRenderer(sym_poly))
+            project.addMapLayer(poly_lyr, False)
+            group.insertLayer(1 if pt_rows else 0, poly_lyr)
+            created.insert(1 if pt_rows else 0, poly_lyr.name())
+
+    # ==================================================================
+    # 1. SUBGROUP 1: Road Network Routes & Destination Accessibility
+    # ==================================================================
+    grp_route_title = i18n.tr(
+        "subgroup_tt_route_name" if is_time else "subgroup_route_name", lang, band_summary
+    )
+    grp_route = group.addGroup(grp_route_title)
+
+    # 1A. Clipped Non-Overlapping Service Route Bands (Single MultiLineString Layer)
+    prev_road_geoms: Dict[Any, QgsGeometry] = {}
+    road_band_rows = []
+    for t, col, lbl in zip(ths, colors, labels):
+        pcs = result.get("service", {}).get(t, [])
+        for rid, g, cost, lab in pcs:
+            if g is None or g.isEmpty():
+                continue
+            disp_g = QgsGeometry(g)
+            if rid in prev_road_geoms:
+                try:
+                    diff_g = disp_g.difference(prev_road_geoms[rid])
+                    if diff_g is None or diff_g.isEmpty():
+                        prev_road_geoms[rid] = QgsGeometry(g)
+                        continue
+                    disp_g = diff_g
+                except Exception:
+                    pass
+            prev_road_geoms[rid] = QgsGeometry(g)
+            road_band_rows.append(
+                (_multi(disp_g), [rid, float(t), lbl, None if cost is None else round(cost, 1), lab])
+            )
+
+    if road_band_rows:
+        route_lyr_name = i18n.tr(
+            "layer_tt_roads_name" if is_time else "layer_route_lines_name", lang
+        )
+        route_lyr = _new_layer(
+            "MultiLineString",
+            route_lyr_name,
+            out_crs,
+            [
+                ("Road_ID", "int"),
+                ("Threshold_m", "double"),
+                ("Band", "string"),
+                ("Dist_m", "double"),
+                ("Target_ID", "int"),
+            ],
+        )
+        _fill(route_lyr, road_band_rows, ct)
+        road_cats = []
+        for lbl, col in zip(labels, colors):
+            sym_line = QgsLineSymbol.createSimple(
+                {"line_color": col, "line_width": "1.8", "capstyle": "round", "joinstyle": "round"}
+            )
+            road_cats.append(QgsRendererCategory(lbl, sym_line, lbl))
+        route_lyr.setRenderer(QgsCategorizedSymbolRenderer("Band", road_cats))
+        add_to_group(grp_route, route_lyr, visible=True)
+
+    # 1B. Destination Blocks / Buildings (Polygons + Points when Polygons exist)
     blds = result.get("buildings", [])
     bldg_geoms = result.get("bldg_geoms", {})
+    bldg_metrics = result.get("building_metrics", {})
     if blds:
-        use_w = bool(params.get("use_weight"))
-        fields = [
+        spd = stats.get("speed_mps") or (4.8 * 1000.0 / 3600.0)
+        b_fields = [
             ("Bldg_ID", "int"),
             ("Target_ID", "int"),
+            ("Area_m2", "double"),
+            ("Pop_AreaW", "double"),
             ("Dist_m", "double"),
             ("Time_min", "double"),
             ("Class", "string"),
+            ("FCA_Score", "double"),
+            ("Fac_Status", "string"),
             ("Snap_m", "double"),
         ]
-        for t in ths:
-            fields.append((f"Reach_{fmt_m(t)}m", "int"))
-        if use_w:
-            fields.append(("Weight", "double"))
+        if is_time and len(time_mins) == len(ths):
+            for m in time_mins:
+                b_fields.append((f"Reach_{fmt_m(m)}min", "int"))
+        else:
+            for t in ths:
+                b_fields.append((f"Reach_{fmt_m(t)}m", "int"))
 
-        layer_name = i18n.tr("layer_bldgs_name", lang)
-        lyr = _new_layer("Point", layer_name, out_crs, fields)
-        labels, none_lbl, nosnap_lbl = class_labels(ths, lang=lang)
-        spd = result["stats"].get("speed_mps") or (4.8 * 1000.0 / 3600.0)
-        rows = []
+        pt_rows = []
         poly_rows = []
-
         for bid, x, y, w, cost, lab, snap in blds:
             if snap is None:
                 cls = nosnap_lbl
@@ -168,317 +518,218 @@ def build_layers(
                     if cost <= t:
                         cls = lbl
                         break
+            bm = bldg_metrics.get(bid, {})
+            b_area = float(bm.get("area_m2", 0.0) or 0.0)
+            fca_sc = float(bm.get("fca_score", 0.0) or 0.0)
+            fac_canon = bm.get("fac_status", "within_capacity" if cost is not None else "unreached")
+            fac_st_lbl = _cap_status_label(fac_canon, lang) if cap_active else cls
+
             attrs = [
                 bid,
                 lab,
+                round(b_area, 1),
+                round(float(w), 2),
                 None if cost is None else round(cost, 1),
                 None if (cost is None or not spd) else round(cost / spd / 60.0, 1),
                 cls,
+                round(fca_sc, 5),
+                fac_st_lbl,
                 None if snap is None else round(snap, 1),
             ]
             attrs += [1 if (cost is not None and cost <= t) else 0 for t in ths]
-            if use_w:
-                attrs.append(w)
-            rows.append((_point(x, y), attrs))
+            pt_rows.append((_point(x, y), list(attrs)))
             if bid in bldg_geoms:
                 bg = bldg_geoms[bid]
                 if bg is not None and not bg.isEmpty():
                     poly_rows.append((_multi(QgsGeometry(bg)), list(attrs)))
 
-        _fill(lyr, rows, ct)
-
-        cats = []
-        for lbl, col in zip(labels, colors):
-            cats.append(
-                QgsRendererCategory(
-                    lbl,
-                    QgsMarkerSymbol.createSimple(
-                        {
-                            "name": "circle",
-                            "color": col,
-                            "size": "2.6",
-                            "outline_color": "#ffffff",
-                            "outline_width": "0.3",
-                        }
-                    ),
-                    lbl,
-                )
-            )
-        cats.append(
-            QgsRendererCategory(
-                none_lbl,
-                QgsMarkerSymbol.createSimple(
-                    {"name": "circle", "color": NO_ACCESS, "size": "2.4", "outline_style": "no"}
-                ),
-                none_lbl,
-            )
-        )
-        cats.append(
-            QgsRendererCategory(
-                nosnap_lbl,
-                QgsMarkerSymbol.createSimple(
-                    {"name": "circle", "color": NO_SNAP, "size": "2.0", "outline_style": "no"}
-                ),
-                nosnap_lbl,
-            )
-        )
-        lyr.setRenderer(QgsCategorizedSymbolRenderer("Class", cats))
-        add(lyr)
-
-        # Colored Building / Block Polygon Layer (so blocks within 250m are painted green!)
         if poly_rows:
-            poly_layer_name = i18n.tr("layer_bldgs_poly_name", lang)
-            poly_lyr = _new_layer("MultiPolygon", poly_layer_name, out_crs, fields)
-            _fill(poly_lyr, poly_rows, ct)
-            poly_cats = []
-            for lbl, col in zip(labels, colors):
-                sym = QgsFillSymbol.createSimple(
-                    {"color": col, "outline_color": "#1e293b", "outline_width": "0.25"}
-                )
-                sym.setOpacity(0.62)
-                poly_cats.append(QgsRendererCategory(lbl, sym, lbl))
-            sym_none = QgsFillSymbol.createSimple(
-                {"color": NO_ACCESS, "outline_color": "#1e293b", "outline_width": "0.25"}
+            poly_bldg_name = i18n.tr(
+                "layer_tt_dest_poly_name" if is_time else "layer_bldgs_poly_name", lang
             )
-            sym_none.setOpacity(0.45)
-            poly_cats.append(QgsRendererCategory(none_lbl, sym_none, none_lbl))
-            sym_nosnap = QgsFillSymbol.createSimple(
-                {"color": NO_SNAP, "outline_color": "#475569", "outline_width": "0.25"}
-            )
-            sym_nosnap.setOpacity(0.35)
-            poly_cats.append(QgsRendererCategory(nosnap_lbl, sym_nosnap, nosnap_lbl))
-            poly_lyr.setRenderer(QgsCategorizedSymbolRenderer("Class", poly_cats))
-            add(poly_lyr)
+            poly_bldg_lyr = _new_layer("MultiPolygon", poly_bldg_name, out_crs, b_fields)
+            _fill(poly_bldg_lyr, poly_rows, ct)
+            poly_bldg_lyr.setRenderer(_make_bldg_poly_renderer("Class", labels, colors, none_lbl, nosnap_lbl))
+            add_to_group(grp_route, poly_bldg_lyr, visible=True)
 
-    # 2. Road Network Service Area Lines (Clipped at Thresholds)
-    for t, col in zip(ths, colors):
-        pcs = result.get("service", {}).get(t, [])
-        if pcs:
-            rows = [
-                (_multi(g), [rid, None if cost is None else round(cost, 1), lab])
-                for rid, g, cost, lab in pcs
-            ]
-            layer_name = i18n.tr("layer_roads_name", lang, fmt_m(t))
-            lyr = _new_layer(
-                "MultiLineString",
-                layer_name,
-                out_crs,
-                [("Road_ID", "int"), ("Dist_m", "double"), ("Target_ID", "int")],
-            )
-            _fill(lyr, rows, ct)
-            sym = QgsLineSymbol.createSimple(
-                {"line_color": col, "line_width": "1.7", "capstyle": "round", "joinstyle": "round"}
-            )
-            lyr.setRenderer(QgsSingleSymbolRenderer(sym))
-            add(lyr)
+        pt_bldg_name = i18n.tr("layer_tt_dest_pt_name" if is_time else "layer_bldgs_name", lang)
+        pt_bldg_lyr = _new_layer("Point", pt_bldg_name, out_crs, b_fields)
+        _fill(pt_bldg_lyr, pt_rows, ct)
+        pt_bldg_lyr.setRenderer(_make_bldg_point_renderer("Class", labels, colors, none_lbl, nosnap_lbl))
+        add_to_group(grp_route, pt_bldg_lyr, visible=(not poly_rows))
 
-    # 3. Walkability Isochrone Catchment Polygons (Non-overlapping clean bands)
-    if params.get("generate_polygons", True):
-        prev_iso_geom = None
-        for t, col in zip(ths, colors):
-            if t in result.get("polygons", {}):
-                geom, area_m2 = result["polygons"][t]
-                disp_geom = QgsGeometry(geom)
-                if prev_iso_geom is not None:
-                    try:
-                        diff = disp_geom.difference(prev_iso_geom)
-                        if diff is not None and not diff.isEmpty():
-                            disp_geom = diff
-                    except Exception:
-                        pass
-                prev_iso_geom = QgsGeometry(geom)
+    # ==================================================================
+    # 2. SUBGROUP 2: Non-Overlapping Isochrones & Benchmark Circles
+    # ==================================================================
+    polygons_dict = result.get("polygons", {}) if params.get("generate_polygons", True) else {}
+    circles_dict = result.get("circles", {}) if params.get("generate_circles", True) else {}
+    if polygons_dict or circles_dict:
+        grp_catch_title = i18n.tr(
+            "subgroup_tt_iso_name" if is_time else "subgroup_catchment_name", lang, band_summary
+        )
+        grp_catch = group.addGroup(grp_catch_title)
 
-                layer_name = i18n.tr("layer_isochrones_name", lang, fmt_m(t))
-                lyr = _new_layer(
-                    "MultiPolygon",
-                    layer_name,
-                    out_crs,
-                    [("Threshold_m", "double"), ("Area_ha", "double")],
-                )
-                _fill(lyr, [(_multi(disp_geom), [float(t), round(area_m2 / 10000.0, 2)])], ct)
-                sym = QgsFillSymbol.createSimple(
-                    {"color": col, "outline_color": col, "outline_width": "0.4"}
-                )
-                sym.setOpacity(0.38)
-                lyr.setRenderer(QgsSingleSymbolRenderer(sym))
-                add(lyr)
+        # 2A. Non-overlapping Isochrones (single categorized layer; outer rings first, inner on top)
+        if polygons_dict:
+            prev_iso_geom = None
+            ring_items = []
+            for idx_b, (t, col, lbl) in enumerate(zip(ths, colors, labels)):
+                if t in polygons_dict:
+                    geom, area_m2 = polygons_dict[t]
+                    disp_geom = QgsGeometry(geom)
+                    if prev_iso_geom is not None:
+                        try:
+                            diff = disp_geom.difference(prev_iso_geom)
+                            if diff is not None and not diff.isEmpty():
+                                disp_geom = diff
+                        except Exception:
+                            pass
+                    prev_iso_geom = QgsGeometry(geom)
+                    mins_v = time_mins[idx_b] if (is_time and idx_b < len(time_mins)) else None
+                    ring_items.append((disp_geom, float(t), mins_v, lbl, col, round(area_m2 / 10000.0, 2)))
 
-    # 4. Benchmark Euclidean Circular Buffers (WHO / MPYY Baseline)
-    if params.get("generate_circles", True):
-        for t, col in zip(ths, colors):
-            if t in result.get("circles", {}):
-                geom, circ_m2 = result["circles"][t]
-                layer_name = i18n.tr("layer_circles_name", lang, fmt_m(t))
-                lyr = _new_layer(
-                    "MultiPolygon",
-                    layer_name,
-                    out_crs,
-                    [("Threshold_m", "double"), ("Area_ha", "double")],
-                )
-                _fill(lyr, [(_multi(geom), [float(t), round(circ_m2 / 10000.0, 2)])], ct)
-                sym = QgsFillSymbol.createSimple(
-                    {
-                        "color": "transparent",
-                        "outline_color": col,
-                        "outline_width": "0.6",
-                        "outline_style": "dash",
-                    }
-                )
-                lyr.setRenderer(QgsSingleSymbolRenderer(sym))
-                add(lyr)
-
-    # 5. Target Facility Allocation & Pedshed Summary Layer (Prominent Blue Point Symbol)
-    park_geoms = result.get("park_geoms", {})
-    allocations = result.get("allocations", {})
-    if park_geoms and allocations:
-        fields = [
-            ("Target_ID", "int"),
-            ("Area_ha", "double"),
-            ("Served_Bld", "int"),
-            ("Served_Pop", "double"),
-            ("Mean_Dist", "double"),
-            ("Status", "string"),
-        ]
-        layer_name = i18n.tr("layer_parks_summary_name", lang)
-        poly_rows = []
-        pt_rows = []
-        for pid, data in allocations.items():
-            geom = park_geoms.get(pid)
-            if geom and not geom.isEmpty():
-                p_area_ha = round(data.get("area_m2", 0.0) / 10000.0, 2)
-                blds_cnt = data.get("buildings", 0)
-                mean_d = data.get("mean_dist")
-                status_str = (
-                    i18n.tr("status_well_connected", lang)
-                    if blds_cnt > 0
-                    else i18n.tr("status_isolated", lang)
-                )
-                row_attrs = [
-                    pid,
-                    p_area_ha,
-                    blds_cnt,
-                    round(data.get("weight", 0.0), 1),
-                    None if mean_d is None else round(mean_d, 1),
-                    status_str,
+            if ring_items:
+                iso_rows = [
+                    (_multi(g), [t_v, m_v, lbl, area_ha])
+                    for g, t_v, m_v, lbl, _col, area_ha in reversed(ring_items)
                 ]
-                # Always generate a prominent Blue Point symbol at the facility centroid
-                c = geom.centroid()
-                if c and not c.isEmpty():
-                    pt = c.asPoint()
-                    pt_rows.append((_point(pt.x(), pt.y()), list(row_attrs)))
-                if geom.area() > 0:
-                    poly_rows.append((_multi(QgsGeometry(geom)), list(row_attrs)))
+                iso_cats = []
+                for _g, _t_v, _m_v, lbl, col, _area_ha in ring_items:
+                    sym_iso = QgsFillSymbol.createSimple(
+                        {"color": col, "outline_color": col, "outline_width": "0.4"}
+                    )
+                    sym_iso.setOpacity(0.36)
+                    iso_cats.append(QgsRendererCategory(lbl, sym_iso, lbl))
+                iso_lyr_name = i18n.tr(
+                    "layer_tt_iso_name" if is_time else "layer_isochrones_name", lang, band_summary
+                )
+                iso_lyr = _new_layer(
+                    "MultiPolygon",
+                    iso_lyr_name,
+                    out_crs,
+                    [("Threshold_m", "double"), ("Minutes", "double"), ("Band", "string"), ("Area_ha", "double")],
+                )
+                _fill(iso_lyr, iso_rows, ct)
+                iso_lyr.setRenderer(QgsCategorizedSymbolRenderer("Band", iso_cats))
+                add_to_group(grp_catch, iso_lyr, visible=True)
 
-        # Optional translucent Blue Polygon Footprint when target facility is a polygon
-        if poly_rows:
-            poly_lyr = _new_layer("MultiPolygon", f"{layer_name} (Polygon)", out_crs, fields)
-            _fill(poly_lyr, poly_rows, ct)
-            sym_poly = QgsFillSymbol.createSimple(
-                {"color": "#3b82f6", "outline_color": "#1d4ed8", "outline_width": "0.6"}
-            )
-            sym_poly.setOpacity(0.42)
-            poly_lyr.setRenderer(QgsSingleSymbolRenderer(sym_poly))
-            project.addMapLayer(poly_lyr, False)
-            group.insertLayer(0, poly_lyr)
-            created.insert(0, poly_lyr.name())
+        # 2B. Dashed Benchmark Euclidean Circles (single categorized layer)
+        if circles_dict:
+            circ_rows = []
+            circ_cats = []
+            for t, col, lbl in zip(ths, colors, labels):
+                if t in circles_dict:
+                    geom, circ_m2 = circles_dict[t]
+                    circ_rows.append((_multi(QgsGeometry(geom)), [float(t), lbl, round(circ_m2 / 10000.0, 2)]))
+                    sym_c = QgsFillSymbol.createSimple(
+                        {
+                            "color": "0,0,0,0",
+                            "outline_color": col,
+                            "outline_width": "0.75",
+                            "outline_style": "dash",
+                        }
+                    )
+                    circ_cats.append(QgsRendererCategory(lbl, sym_c, lbl))
+            if circ_rows:
+                circ_lyr_name = i18n.tr("layer_circles_name", lang, band_summary)
+                circ_lyr = _new_layer(
+                    "MultiPolygon",
+                    circ_lyr_name,
+                    out_crs,
+                    [("Threshold_m", "double"), ("Band", "string"), ("Area_ha", "double")],
+                )
+                _fill(circ_lyr, circ_rows, ct)
+                circ_lyr.setRenderer(QgsCategorizedSymbolRenderer("Band", circ_cats))
+                add_to_group(grp_catch, circ_lyr, visible=True)
 
-        # Prominent, slightly larger Blue Point Symbol (#2563eb) placed at the very top of the group
-        if pt_rows:
-            pt_lyr = _new_layer("Point", layer_name, out_crs, fields)
-            _fill(pt_lyr, pt_rows, ct)
-            sym_pt = QgsMarkerSymbol.createSimple(
-                {
-                    "name": "circle",
-                    "color": "#2563eb",
-                    "size": "5.6",
-                    "outline_color": "#ffffff",
-                    "outline_width": "0.8",
-                }
-            )
-            pt_lyr.setRenderer(QgsSingleSymbolRenderer(sym_pt))
-            project.addMapLayer(pt_lyr, False)
-            group.insertLayer(0, pt_lyr)
-            created.insert(0, pt_lyr.name())
+    # ==================================================================
+    # 3. SUBGROUP 3 (OPTIONAL): Audit & Debug Layers
+    # ==================================================================
+    if params.get("add_debug", False):
+        has_debug = bool(
+            result.get("building_connectors") or result.get("bridges") or result.get("access_points")
+        )
+        if has_debug:
+            grp_extra = group.addGroup(i18n.tr("subgroup_extra_name", lang))
+            grp_extra.setExpanded(False)
 
-    # 6. Audit & Debug Layers (Facade Connectors, Bridges & Access Points)
-    if params.get("add_debug", True):
-        if result.get("building_connectors"):
-            conn_rows = []
-            for bid, _cx, _cy, fx, fy, qx, qy, cost, lab, snap_d in result["building_connectors"]:
-                if snap_d is not None and snap_d > 0.05:
-                    conn_rows.append((
-                        QgsGeometry.fromPolylineXY([QgsPointXY(fx, fy), QgsPointXY(qx, qy)]),
-                        [bid, lab, None if cost is None else round(cost, 1), round(snap_d, 1)],
-                    ))
-            if conn_rows:
-                layer_name = i18n.tr("layer_connectors_name", lang)
+            if result.get("building_connectors"):
+                conn_rows = []
+                for bid, _cx, _cy, fx, fy, qx, qy, cost, lab, snap_d in result["building_connectors"]:
+                    if snap_d is not None and snap_d > 0.05:
+                        conn_rows.append((
+                            QgsGeometry.fromPolylineXY([QgsPointXY(fx, fy), QgsPointXY(qx, qy)]),
+                            [bid, lab, None if cost is None else round(cost, 1), round(snap_d, 1)],
+                        ))
+                if conn_rows:
+                    layer_name = i18n.tr("layer_connectors_name", lang)
+                    lyr = _new_layer(
+                        "LineString",
+                        layer_name,
+                        out_crs,
+                        [("Bldg_ID", "int"), ("Target_ID", "int"), ("Dist_m", "double"), ("Snap_m", "double")],
+                    )
+                    _fill(lyr, conn_rows, ct)
+                    lyr.setRenderer(
+                        QgsSingleSymbolRenderer(
+                            QgsLineSymbol.createSimple(
+                                {"line_color": "#c2410c", "line_width": "0.7", "line_style": "dot"}
+                            )
+                        )
+                    )
+                    add_to_group(grp_extra, lyr, visible=False)
+
+            if result.get("bridges"):
+                layer_name = i18n.tr("layer_bridges_name", lang)
                 lyr = _new_layer(
                     "LineString",
                     layer_name,
                     out_crs,
-                    [("Bldg_ID", "int"), ("Target_ID", "int"), ("Dist_m", "double"), ("Snap_m", "double")],
+                    [("Length_m", "double"), ("Bridge_Type", "string")],
                 )
-                _fill(lyr, conn_rows, ct)
+                rows = [
+                    (
+                        QgsGeometry.fromPolylineXY([QgsPointXY(x1, y1), QgsPointXY(x2, y2)]),
+                        [round(L, 2), "node-node" if kind == "node" else "T-junction"],
+                    )
+                    for x1, y1, x2, y2, L, kind in result["bridges"]
+                ]
+                _fill(lyr, rows, ct)
                 lyr.setRenderer(
                     QgsSingleSymbolRenderer(
                         QgsLineSymbol.createSimple(
-                            {"line_color": "#c2410c", "line_width": "0.7", "line_style": "dot"}
+                            {"line_color": "#d97706", "line_width": "1.3", "line_style": "dash"}
                         )
                     )
                 )
-                add(lyr)
+                add_to_group(grp_extra, lyr, visible=False)
 
-        if result.get("bridges"):
-            layer_name = i18n.tr("layer_bridges_name", lang)
-            lyr = _new_layer(
-                "LineString",
-                layer_name,
-                out_crs,
-                [("Length_m", "double"), ("Bridge_Type", "string")],
-            )
-            rows = [
-                (
-                    QgsGeometry.fromPolylineXY([QgsPointXY(x1, y1), QgsPointXY(x2, y2)]),
-                    [round(L, 2), "node-node" if kind == "node" else "T-junction"],
+            if result.get("access_points"):
+                layer_name = i18n.tr("layer_access_points_name", lang)
+                lyr = _new_layer(
+                    "Point",
+                    layer_name,
+                    out_crs,
+                    [("Target_ID", "int"), ("Snap_m", "double")],
                 )
-                for x1, y1, x2, y2, L, kind in result["bridges"]
-            ]
-            _fill(lyr, rows, ct)
-            lyr.setRenderer(
-                QgsSingleSymbolRenderer(
-                    QgsLineSymbol.createSimple(
-                        {"line_color": "#d97706", "line_width": "1.3", "line_style": "dash"}
+                rows = [
+                    (_point(px, py), [pid, round(off, 1)])
+                    for pid, px, py, off in result["access_points"]
+                ]
+                _fill(lyr, rows, ct)
+                lyr.setRenderer(
+                    QgsSingleSymbolRenderer(
+                        QgsMarkerSymbol.createSimple(
+                            {
+                                "name": "circle",
+                                "color": "#3b82f6",
+                                "size": "3.2",
+                                "outline_color": "#ffffff",
+                                "outline_width": "0.5",
+                            }
+                        )
                     )
                 )
-            )
-            add(lyr)
-
-        if result.get("access_points"):
-            layer_name = i18n.tr("layer_access_points_name", lang)
-            lyr = _new_layer(
-                "Point",
-                layer_name,
-                out_crs,
-                [("Target_ID", "int"), ("Snap_m", "double")],
-            )
-            rows = [
-                (_point(px, py), [pid, round(off, 1)])
-                for pid, px, py, off in result["access_points"]
-            ]
-            _fill(lyr, rows, ct)
-            lyr.setRenderer(
-                QgsSingleSymbolRenderer(
-                    QgsMarkerSymbol.createSimple(
-                        {
-                            "name": "circle",
-                            "color": "#3b82f6",
-                            "size": "3.2",
-                            "outline_color": "#ffffff",
-                            "outline_width": "0.5",
-                        }
-                    )
-                )
-            )
-            add(lyr)
+                add_to_group(grp_extra, lyr, visible=False)
 
     return created

@@ -24,6 +24,11 @@ import math
 import statistics
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from . import mpyy_standards
+except ImportError:  # pragma: no cover - direct module import in unit tests
+    import mpyy_standards
+
 INF = float("inf")
 
 
@@ -632,6 +637,135 @@ class RoadNetwork:
             return None, None
         return min(cand)
 
+    def _edge_cost_only(self, e: int, t: float, dist: Dict[int, float]) -> Optional[float]:
+        u, v = self.eu[e], self.ev[e]
+        L = self.el[e]
+        cand = []
+        cu, cv = dist.get(u), dist.get(v)
+        if cu is not None:
+            cand.append(cu + t * L)
+        if cv is not None:
+            cand.append(cv + (1.0 - t) * L)
+        return min(cand) if cand else None
+
+    def snap_building_candidates(
+        self,
+        cx: float,
+        cy: float,
+        facade_pts: Optional[List[Tuple[float, float]]],
+        max_snap: float,
+        bldg_mode: str = "facade",
+    ) -> Tuple[
+        List[Tuple[float, float, int, float, float, float, float]],
+        List[Tuple[float, float, int, float, float, float, float]],
+        Optional[Tuple[float, float, float, float, float]],
+    ]:
+        """
+        Extracts road-network snap candidates for a block/building once so both
+        multi-source nearest routing and per-facility E2SFCA distance checks reuse
+        the exact same geometry without repeated spatial grid queries.
+        Returns: (primary_cands, fallback_cands, closest_snap)
+        """
+        if bldg_mode == "centroid" or not facade_pts:
+            ne = self.nearest_edge(cx, cy, max_snap)
+            if ne is None:
+                return [], [], None
+            e, t, qx, qy, dd = ne
+            cand = (cx, cy, e, t, qx, qy, dd)
+            return [cand], [], (cx, cy, qx, qy, dd)
+
+        pts = _thin(facade_pts, 4.0)
+        if not pts:
+            pts = [(cx, cy)]
+
+        perim_snaps: List[Tuple[float, float, int, float, float, float, float]] = []
+        min_dd = INF
+        for fx, fy in pts:
+            ne = self.nearest_edge(fx, fy, max_snap)
+            if ne is not None:
+                e, t, qx, qy, dd = ne
+                perim_snaps.append((fx, fy, e, t, qx, qy, dd))
+                if dd < min_dd:
+                    min_dd = dd
+
+        if not perim_snaps:
+            return [], [], None
+
+        frontage_tol = min(max_snap, max(min_dd + 25.0, min_dd * 3.0, 32.0))
+        primary_cands: List[Tuple[float, float, int, float, float, float, float]] = []
+        fallback_cands: List[Tuple[float, float, int, float, float, float, float]] = []
+
+        for fx, fy, e0, t0, qx0, qy0, dd0 in perim_snaps:
+            if dd0 > frontage_tol:
+                fallback_cands.append((fx, fy, e0, t0, qx0, qy0, dd0))
+                continue
+            primary_cands.append((fx, fy, e0, t0, qx0, qy0, dd0))
+            for e, t, qx, qy, dd in self.edges_within_distance(fx, fy, frontage_tol):
+                if e != e0:
+                    primary_cands.append((fx, fy, e, t, qx, qy, dd))
+
+        closest = min(perim_snaps, key=lambda item: item[6])
+        closest_snap = (closest[0], closest[1], closest[4], closest[5], closest[6])
+        return primary_cands, fallback_cands, closest_snap
+
+    def evaluate_candidates(
+        self,
+        cx: float,
+        cy: float,
+        primary_cands: List[Tuple[float, float, int, float, float, float, float]],
+        fallback_cands: List[Tuple[float, float, int, float, float, float, float]],
+        closest_snap: Optional[Tuple[float, float, float, float, float]],
+        dist: Dict[int, float],
+        label: Dict[int, Any],
+        include_offset: bool = False,
+    ) -> Tuple[Optional[float], Optional[Any], Optional[float], float, float, float, float]:
+        """Evaluates cached snap candidates against a multi-source (dist, label) map."""
+        if closest_snap is None:
+            return None, None, None, cx, cy, cx, cy
+
+        best_key = None
+        best_res = None
+
+        for pool in (primary_cands, fallback_cands):
+            if best_res is not None:
+                break
+            for fx, fy, e, t, qx, qy, dd in pool:
+                rcost, lab = self._edge_cost_at(e, t, dist, label)
+                if rcost is None:
+                    continue
+                total_cost = (rcost + dd) if include_offset else rcost
+                key = (round(total_cost, 2), round(dd, 3))
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_res = (total_cost, lab, dd, fx, fy, qx, qy)
+
+        if best_res is not None:
+            return best_res
+
+        fx, fy, qx, qy, dd = closest_snap
+        return None, None, dd, fx, fy, qx, qy
+
+    def evaluate_candidates_single(
+        self,
+        primary_cands: List[Tuple[float, float, int, float, float, float, float]],
+        fallback_cands: List[Tuple[float, float, int, float, float, float, float]],
+        dist: Dict[int, float],
+        include_offset: bool = False,
+    ) -> Optional[float]:
+        """Evaluates shortest distance from a single facility's Dijkstra dist map."""
+        best_cost: Optional[float] = None
+        for pool in (primary_cands, fallback_cands):
+            if best_cost is not None:
+                break
+            for _fx, _fy, e, t, _qx, _qy, dd in pool:
+                rcost = self._edge_cost_only(e, t, dist)
+                if rcost is None:
+                    continue
+                total_cost = (rcost + dd) if include_offset else rcost
+                if best_cost is None or total_cost < best_cost:
+                    best_cost = total_cost
+        return best_cost
+
     def evaluate_building(
         self,
         cx: float,
@@ -650,81 +784,12 @@ class RoadNetwork:
         treating the block as if its origin were at that closest-to-facility road facade.
         Returns: (cost, nearest_facility_id, snap_dist, fx, fy, qx, qy)
         """
-        if bldg_mode == "centroid" or not facade_pts:
-            ne = self.nearest_edge(cx, cy, max_snap)
-            if ne is None:
-                return None, None, None, cx, cy, cx, cy
-            e, t, qx, qy, dd = ne
-            rcost, lab = self._edge_cost_at(e, t, dist, label)
-            if rcost is None:
-                return None, None, dd, cx, cy, qx, qy
-            cost = (rcost + dd) if include_offset else rcost
-            return cost, lab, dd, cx, cy, qx, qy
-
-        pts = _thin(facade_pts, 4.0)
-        if not pts:
-            pts = [(cx, cy)]
-
-        # 1. Inspect nearest road for each facade point around the perimeter
-        perim_snaps: List[Tuple[float, float, int, float, float, float, float]] = []
-        min_dd = INF
-        for fx, fy in pts:
-            ne = self.nearest_edge(fx, fy, max_snap)
-            if ne is not None:
-                e, t, qx, qy, dd = ne
-                perim_snaps.append((fx, fy, e, t, qx, qy, dd))
-                if dd < min_dd:
-                    min_dd = dd
-
-        if not perim_snaps:
-            return None, None, None, cx, cy, cx, cy
-
-        # 2. Street-frontage band: all facades facing bounding roads around this block
-        frontage_tol = min(max_snap, max(min_dd + 25.0, min_dd * 3.0, 32.0))
-
-        best_key = None
-        best_res = None
-
-        # Check all candidate edges within frontage_tol of each facade point
-        for fx, fy, e0, t0, qx0, qy0, dd0 in perim_snaps:
-            if dd0 > frontage_tol:
-                continue
-            cand_edges = [(e0, t0, qx0, qy0, dd0)]
-            for ce in self.edges_within_distance(fx, fy, frontage_tol):
-                if ce[0] != e0:
-                    cand_edges.append(ce)
-            for e, t, qx, qy, dd in cand_edges:
-                rcost, lab = self._edge_cost_at(e, t, dist, label)
-                if rcost is None:
-                    continue
-                total_cost = (rcost + dd) if include_offset else rcost
-                # Prioritize shortest network distance to facility, break ties by closest facade-to-road perpendicular distance
-                key = (round(total_cost, 2), round(dd, 3))
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_res = (total_cost, lab, dd, fx, fy, qx, qy)
-
-        if best_res is not None:
-            return best_res
-
-        # 3. Fallback: if no road in frontage_tol was reached, check any facade snap up to max_snap
-        for fx, fy, e, t, qx, qy, dd in perim_snaps:
-            rcost, lab = self._edge_cost_at(e, t, dist, label)
-            if rcost is None:
-                continue
-            total_cost = (rcost + dd) if include_offset else rcost
-            key = (round(total_cost, 2), round(dd, 3))
-            if best_key is None or key < best_key:
-                best_key = key
-                best_res = (total_cost, lab, dd, fx, fy, qx, qy)
-
-        if best_res is not None:
-            return best_res
-
-        # Snapped to an isolated road segment not reached by any facility
-        closest = min(perim_snaps, key=lambda item: item[6])
-        fx, fy, _e, _t, qx, qy, dd = closest
-        return None, None, dd, fx, fy, qx, qy
+        primary_cands, fallback_cands, closest_snap = self.snap_building_candidates(
+            cx, cy, facade_pts, max_snap, bldg_mode=bldg_mode
+        )
+        return self.evaluate_candidates(
+            cx, cy, primary_cands, fallback_cands, closest_snap, dist, label, include_offset=include_offset
+        )
 
 
 # ----------------------------------------------------------------------
@@ -753,18 +818,37 @@ def analyze(
     cancelled: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """
-    Main accessibility & facility allocation pipeline.
-    All inputs and outputs are clean Python structures, fully testable without QGIS GUI.
+    Main accessibility, dynamic MPYY capacity scaling, E2SFCA, and outward
+    travel-time pipeline. All inputs and outputs are pure Python structures.
     """
     progress = progress or (lambda p: None)
     status = status or (lambda s: None)
-    thresholds = sorted(set(params["thresholds"]))
+
+    analysis_mode = str(params.get("analysis_mode", "network_capacity"))
+    speed_kmh = float(params.get("speed_kmh", 4.8) or 4.8)
+    speed_mps = speed_kmh * 1000.0 / 3600.0
+    time_intervals_min: List[float] = []
+
+    if analysis_mode == "travel_time":
+        raw_mins = params.get("time_intervals_min") or [5.0, 10.0, 15.0]
+        time_intervals_min = sorted(set(float(m) for m in raw_mins if float(m) > 0.0))
+        if not time_intervals_min:
+            time_intervals_min = [5.0, 10.0, 15.0]
+        thresholds = mpyy_standards.minutes_to_meters(time_intervals_min, speed_kmh)
+    else:
+        thresholds = sorted(set(float(t) for t in params["thresholds"] if float(t) > 0.0))
+
     max_t = thresholds[-1]
     max_snap = float(params.get("max_snap", 200.0))
     include_offset = bool(params.get("include_offset", False))
     bldg_mode = str(params.get("bldg_mode", "facade"))
     gap_tol = float(params.get("gap_tol", 15.0))
-    stats: Dict[str, Any] = {}
+    stats: Dict[str, Any] = {
+        "analysis_mode": analysis_mode,
+        "time_intervals_min": time_intervals_min,
+        "speed_kmh": speed_kmh,
+        "speed_mps": speed_mps,
+    }
 
     cell = max(30.0, gap_tol * 2.0)
     net = RoadNetwork(cell_size=cell, cancelled=cancelled)
@@ -774,17 +858,18 @@ def analyze(
     stats["segments"] = net.segment_count
     stats["nodes"] = len(net.nx)
     stats["components_before"] = net.component_count()
-    progress(30)
+    progress(28)
 
     status("status_healing_gaps")
     n_node, n_seg = net.heal_gaps(gap_tol, bool(params.get("only_disconnected", False)))
     stats["bridges_node"] = n_node
     stats["bridges_segment"] = n_seg
     stats["components_after"] = net.component_count()
-    progress(45)
+    progress(42)
 
     status("status_snapping_parks")
     sources = []
+    fac_sources: Dict[Any, List[Tuple[int, float, Any]]] = {}
     access_points = []
     unsnapped_parks = []
     mode = params.get("origin_mode", "boundary")
@@ -802,108 +887,316 @@ def analyze(
         if not snapped_nodes:
             unsnapped_parks.append(park["id"])
             continue
+        pid = park["id"]
+        plist = fac_sources.setdefault(pid, [])
         for node, off, px, py in snapped_nodes:
-            sources.append((node, off if include_offset else 0.0, park["id"]))
-            access_points.append((park["id"], px, py, off))
+            c0 = off if include_offset else 0.0
+            sources.append((node, c0, pid))
+            plist.append((node, c0, pid))
+            access_points.append((pid, px, py, off))
 
     stats["parks_total"] = len(parks)
     stats["parks_unsnapped"] = len(unsnapped_parks)
     stats["parks_snapped"] = len(parks) - len(unsnapped_parks)
     stats["edges"] = len(net.eu)
-    progress(60)
+    progress(55)
 
     status("status_dijkstra")
     max_edge_len = max(net.el) if net.el else 0.0
-    dist, label = net.dijkstra(sources, max_t + max_edge_len + 50.0)
+    cutoff = max_t + max_edge_len + 50.0
+    dist, label = net.dijkstra(sources, cutoff)
     stats["nodes_reached"] = sum(1 for d in dist.values() if d <= max_t)
-    progress(75)
+    progress(68)
 
     status("status_clipping_pieces")
     pieces, piece_len = net.service_pieces(dist, label, thresholds)
-    progress(85)
+    progress(78)
 
+    # ------------------------------------------------------------------
+    # Dynamic Area-Weighted Population Distribution & Capacity Scaling
+    # ------------------------------------------------------------------
     status("status_eval_buildings")
-    speed_mps = float(params.get("speed_kmh", 4.8)) * 1000.0 / 3600.0
+    total_pop_input = max(0.0, float(params.get("total_population", 0.0) or 0.0))
+    use_weight_field = bool(params.get("use_weight", False))
+
+    parsed_bldgs: List[Tuple[Any, float, float, float, Optional[List[Tuple[float, float]]], float]] = []
+    b_areas: List[float] = []
+    for b_item in buildings:
+        bid = b_item[0]
+        bx = float(b_item[1])
+        by = float(b_item[2])
+        bw = float(b_item[3])
+        f_pts = b_item[4] if len(b_item) >= 5 else None
+        b_area = float(b_item[5]) if (len(b_item) >= 6 and b_item[5] is not None) else 0.0
+        parsed_bldgs.append((bid, bx, by, bw, f_pts, b_area))
+        b_areas.append(max(0.0, b_area))
+
+    pop_dist_mode = "attribute_field" if use_weight_field else "unit_per_block"
+    pop_distributed = False
+    if total_pop_input > 0.0 and parsed_bldgs:
+        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_area_weighted(
+            b_areas, total_pop_input
+        )
+        parsed_bldgs = [
+            (bid, bx, by, disagg_pops[idx], f_pts, b_area)
+            for idx, (bid, bx, by, _bw, f_pts, b_area) in enumerate(parsed_bldgs)
+        ]
+        pop_distributed = True
+
+    total_w = sum(item[3] for item in parsed_bldgs)
+    total_dest_area = sum(b_areas)
+    stats["population_distributed"] = pop_distributed
+    stats["pop_distribution_mode"] = pop_dist_mode
+    stats["total_population_input"] = total_pop_input
+    stats["total_dest_area_m2"] = total_dest_area
+
+    # Facility / Origin capacity setup
+    ref_area_param = float(params.get("ref_area_m2", 500.0) or 500.0)
+    ref_cap_param = float(params.get("ref_capacity", 0.0) or 0.0)
+    has_explicit_park_cap = any((float(p.get("capacity") or 0.0) > 0.0) for p in parks)
+    if "enable_capacity" in params:
+        capacity_enabled = bool(params["enable_capacity"]) and (analysis_mode != "travel_time")
+    else:
+        capacity_enabled = (ref_cap_param > 0.0 or has_explicit_park_cap) and (analysis_mode != "travel_time")
+
+    mpyy_preset = str(params.get("mpyy_preset", "custom"))
+    eff_pop_for_bracket = total_pop_input if total_pop_input > 0.0 else total_w
+    ref_area_m2, ref_capacity, m2_per_person = mpyy_standards.preset_baseline(
+        mpyy_preset, eff_pop_for_bracket, ref_area_param, ref_cap_param
+    )
+    mpyy_bracket = mpyy_standards.population_bracket_label(eff_pop_for_bracket)
+
+    park_caps: Dict[Any, float] = {}
+    park_names: Dict[Any, str] = {}
+    for p in parks:
+        pid = p["id"]
+        pname = p.get("name")
+        park_names[pid] = str(pname).strip() if (pname is not None and str(pname).strip()) else f"#{pid}"
+        if capacity_enabled:
+            park_caps[pid] = mpyy_standards.scale_facility_capacity(
+                float(p.get("area_m2", 0.0) or 0.0),
+                ref_area_m2,
+                ref_capacity,
+                p.get("capacity"),
+            )
+        else:
+            park_caps[pid] = 0.0
+
+    # Per-facility bounded Dijkstra for simultaneous tie-splitting & E2SFCA
+    per_fac_dist: Dict[Any, Dict[int, float]] = {}
+    if capacity_enabled and 0 < len(fac_sources) <= 250 and parsed_bldgs:
+        for pid, p_srcs in fac_sources.items():
+            if cancelled is not None and cancelled():
+                raise Cancelled()
+            d_map, _ = net.dijkstra(p_srcs, cutoff)
+            per_fac_dist[pid] = d_map
+    progress(84)
+
+    # ------------------------------------------------------------------
+    # Building / Destination Evaluation, Demand Allocation & E2SFCA
+    # ------------------------------------------------------------------
+    fca_decay = max(0.0, float(params.get("fca_decay", 1.5) or 1.5))
+    tie_tol_m = 0.01
+    max_t_safe = max(max_t, 1e-9)
+
     b_out = []
     b_connectors = []
     unsnapped_b = unreached_b = 0
+    unsnapped_park_set = set(unsnapped_parks)
+
     park_alloc: Dict[Any, Dict[str, Any]] = {
-        p["id"]: {"buildings": 0, "weight": 0.0, "distances": [], "area_m2": p.get("area_m2", 0.0)}
+        p["id"]: {
+            "buildings": 0,
+            "weight": 0.0,
+            "distances": [],
+            "area_m2": float(p.get("area_m2", 0.0) or 0.0),
+            "catchment_demand": 0.0,
+        }
         for p in parks
     }
+    bldg_fca_pairs: Dict[Any, List[Tuple[Any, float]]] = {}
+    building_metrics: Dict[Any, Dict[str, Any]] = {}
 
-    for k, b_item in enumerate(buildings):
+    for k, (bid, bx, by, w, facade_pts, b_area) in enumerate(parsed_bldgs):
         if k % 2000 == 0 and cancelled is not None and cancelled():
             raise Cancelled()
-        if len(b_item) >= 5:
-            bid, bx, by, w, facade_pts = b_item[0], b_item[1], b_item[2], b_item[3], b_item[4]
-        else:
-            bid, bx, by, w = b_item[0], b_item[1], b_item[2], b_item[3]
-            facade_pts = None
 
-        cost, lab, snap_d, fx, fy, qx, qy = net.evaluate_building(
-            bx, by, facade_pts, dist, label, max_snap, include_offset, bldg_mode=bldg_mode
+        primary_cands, fallback_cands, closest_snap = net.snap_building_candidates(
+            bx, by, facade_pts, max_snap, bldg_mode=bldg_mode
         )
+        cost, lab, snap_d, fx, fy, qx, qy = net.evaluate_candidates(
+            bx, by, primary_cands, fallback_cands, closest_snap, dist, label, include_offset=include_offset
+        )
+
+        tied_str = ""
         if snap_d is None:
             unsnapped_b += 1
         elif cost is None or cost > max_t:
             unreached_b += 1
             cost = None
         else:
-            # Successfully reached and allocated to nearest facility
             if lab in park_alloc:
                 park_alloc[lab]["buildings"] += 1
-                park_alloc[lab]["weight"] += w
                 park_alloc[lab]["distances"].append(cost)
+
+            if capacity_enabled and per_fac_dist:
+                fac_dists: List[Tuple[Any, float]] = []
+                for pid, d_map in per_fac_dist.items():
+                    d_ij = net.evaluate_candidates_single(
+                        primary_cands, fallback_cands, d_map, include_offset=include_offset
+                    )
+                    if d_ij is not None and d_ij <= max_t:
+                        fac_dists.append((pid, d_ij))
+                        decay_w = math.exp(-fca_decay * ((d_ij / max_t_safe) ** 2))
+                        park_alloc[pid]["catchment_demand"] += w * decay_w
+                        bldg_fca_pairs.setdefault(bid, []).append((pid, decay_w))
+
+                if fac_dists:
+                    d_min = min(d for _pid, d in fac_dists)
+                    tied = [(pid, d) for pid, d in fac_dists if d <= d_min + tie_tol_m]
+                    tied_str = ", ".join(park_names.get(pid, f"#{pid}") for pid, _ in tied)
+                    sum_cap_tied = sum(max(0.0, park_caps.get(pid, 0.0)) for pid, _ in tied)
+                    if sum_cap_tied > 0.0:
+                        for pid, _ in tied:
+                            share_w = w * (max(0.0, park_caps.get(pid, 0.0)) / sum_cap_tied)
+                            park_alloc[pid]["weight"] += share_w
+                    else:
+                        eq_share = w / float(len(tied))
+                        for pid, _ in tied:
+                            park_alloc[pid]["weight"] += eq_share
+                elif lab in park_alloc:
+                    park_alloc[lab]["weight"] += w
+            else:
+                if lab in park_alloc:
+                    park_alloc[lab]["weight"] += w
+                    if capacity_enabled:
+                        decay_w = math.exp(-fca_decay * ((cost / max_t_safe) ** 2))
+                        park_alloc[lab]["catchment_demand"] += w * decay_w
+                        bldg_fca_pairs.setdefault(bid, []).append((lab, decay_w))
 
         b_out.append((bid, bx, by, w, cost, lab, snap_d))
         b_connectors.append((bid, bx, by, fx, fy, qx, qy, cost, lab, snap_d))
+        building_metrics[bid] = {
+            "area_m2": b_area,
+            "pop": w,
+            "fca_score": 0.0,
+            "fac_status": "unused",
+            "tied_targets": tied_str,
+        }
 
-    stats["buildings_total"] = len(buildings)
+    stats["buildings_total"] = len(parsed_bldgs)
     stats["buildings_unsnapped"] = unsnapped_b
     stats["buildings_unreached"] = unreached_b
 
     # Breakdown per threshold
     per_t = {}
-    total_w = sum(b[3] for b in buildings)
-    for t in thresholds:
+    for idx_t, t in enumerate(thresholds):
         cnt = 0
         wsum = 0.0
         for b in b_out:
             if b[4] is not None and b[4] <= t:
                 cnt += 1
                 wsum += b[3]
-        per_t[t] = {"buildings": cnt, "weight": wsum, "road_m": piece_len[t]}
+        t_entry: Dict[str, Any] = {"buildings": cnt, "weight": wsum, "road_m": piece_len[t]}
+        if idx_t < len(time_intervals_min):
+            t_entry["minutes"] = time_intervals_min[idx_t]
+        per_t[t] = t_entry
     stats["per_threshold"] = per_t
     stats["total_weight"] = total_w
 
     costs = [b[4] for b in b_out if b[4] is not None]
     stats["mean_cost"] = statistics.mean(costs) if costs else None
     stats["median_cost"] = statistics.median(costs) if costs else None
-    stats["speed_mps"] = speed_mps
 
-    # P-median & Facility Allocation Summary Table
-    allocations_summary = {}
+    # Facility Allocation, Capacity Overflow & E2SFCA Step 2 Summary Table
+    allocations_summary: Dict[Any, Dict[str, Any]] = {}
+    supply_ratio_map: Dict[Any, float] = {}
+    overloaded_cnt = within_cnt = unused_cnt = unsnapped_cnt = 0
+
     for pid, data in park_alloc.items():
         d_list = data["distances"]
+        cap_j = park_caps.get(pid, 0.0)
+        assigned_pop = float(data["weight"])
+        c_dem = float(data["catchment_demand"])
+        sup_r = (cap_j / c_dem) if (cap_j > 0.0 and c_dem > 0.0) else 0.0
+        supply_ratio_map[pid] = sup_r
+
+        load_ratio = (assigned_pop / cap_j) if cap_j > 0.0 else None
+        load_pct = (load_ratio * 100.0) if load_ratio is not None else None
+        cap_diff = (assigned_pop - cap_j) if cap_j > 0.0 else None
+
+        if pid in unsnapped_park_set:
+            c_status = "unsnapped"
+            unsnapped_cnt += 1
+        elif data["buildings"] == 0 and assigned_pop <= 1e-9:
+            c_status = "unused"
+            unused_cnt += 1
+        elif cap_j > 0.0 and assigned_pop > cap_j + 1e-6:
+            c_status = "overcapacity"
+            overloaded_cnt += 1
+        else:
+            c_status = "within_capacity"
+            within_cnt += 1
+
         allocations_summary[pid] = {
+            "name": park_names.get(pid, f"#{pid}"),
             "buildings": data["buildings"],
-            "weight": data["weight"],
+            "weight": assigned_pop,
+            "capacity": cap_j if capacity_enabled else None,
+            "load_ratio": load_ratio if capacity_enabled else None,
+            "load_pct": load_pct if capacity_enabled else None,
+            "cap_diff": cap_diff if capacity_enabled else None,
+            "cap_status": c_status,
+            "catchment_demand": c_dem,
+            "supply_ratio_r": sup_r,
             "mean_dist": statistics.mean(d_list) if d_list else None,
             "median_dist": statistics.median(d_list) if d_list else None,
             "area_m2": data["area_m2"],
         }
+
+    # Finalize E2SFCA score and assigned facility capacity status on every destination block
+    for b in b_out:
+        bid_cur, lab_cur = b[0], b[5]
+        bm = building_metrics[bid_cur]
+        if capacity_enabled:
+            pairs = bldg_fca_pairs.get(bid_cur, [])
+            bm["fca_score"] = sum(supply_ratio_map.get(pid, 0.0) * dw for pid, dw in pairs)
+            if lab_cur in allocations_summary:
+                bm["fac_status"] = allocations_summary[lab_cur]["cap_status"]
+            elif b[6] is None:
+                bm["fac_status"] = "unsnapped"
+            else:
+                bm["fac_status"] = "unreached"
+        else:
+            bm["fac_status"] = "within_capacity" if b[4] is not None else ("unsnapped" if b[6] is None else "unreached")
+
+    total_capacity = sum(park_caps.values()) if capacity_enabled else 0.0
     stats["allocations"] = allocations_summary
+    stats["capacity_enabled"] = capacity_enabled
+    stats["mpyy_preset"] = mpyy_preset
+    stats["mpyy_bracket"] = mpyy_bracket
+    stats["ref_area_m2"] = ref_area_m2
+    stats["ref_capacity"] = ref_capacity
+    stats["m2_per_person"] = m2_per_person
+    stats["total_capacity"] = total_capacity
+    stats["fca_decay"] = fca_decay
+    stats["overloaded_count"] = overloaded_cnt
+    stats["within_capacity_count"] = within_cnt
+    stats["unused_count"] = unused_cnt
+    stats["unsnapped_count"] = unsnapped_cnt
 
     progress(95)
 
     return {
+        "analysis_mode": analysis_mode,
+        "time_intervals_min": time_intervals_min,
         "thresholds": thresholds,
         "pieces": pieces,
         "bridges": net.bridges,
         "access_points": access_points,
         "unsnapped_parks": unsnapped_parks,
         "buildings": b_out,
+        "building_metrics": building_metrics,
         "building_connectors": b_connectors,
         "allocations": allocations_summary,
         "stats": stats,

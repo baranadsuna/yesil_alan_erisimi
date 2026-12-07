@@ -5,6 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import mpyy_standards as M  # noqa: E402
 import network as N  # noqa: E402
 
 
@@ -148,6 +149,124 @@ class TestNetwork(unittest.TestCase):
         self.assertAlmostEqual(conn[4], 100.0, places=1)  # fy on top facade
         self.assertAlmostEqual(conn[6], 104.0, places=1)  # qy on top road
         self.assertEqual(r["stats"]["per_threshold"][250]["buildings"], 1)
+
+    def test_area_weighted_population_and_dynamic_capacity_scaling(self):
+        pops, mode = M.distribute_population_area_weighted([1000.0, 3000.0], 400.0)
+        self.assertEqual(mode, "area_weighted")
+        self.assertAlmostEqual(pops[0], 100.0, places=4)
+        self.assertAlmostEqual(pops[1], 300.0, places=4)
+
+        # Custom reference baseline: 500 m² = 100 persons
+        self.assertAlmostEqual(M.scale_facility_capacity(500.0, 500.0, 100.0), 100.0, places=4)
+        self.assertAlmostEqual(M.scale_facility_capacity(700.0, 500.0, 100.0), 140.0, places=4)
+        self.assertAlmostEqual(M.scale_facility_capacity(2000.0, 500.0, 100.0), 400.0, places=4)
+
+        # MPYY EK-2 primary school across population brackets
+        ra0, rc0, m0 = M.preset_baseline("primary_school", 50000.0)
+        self.assertEqual((ra0, m0), (5000.0, 2.0))
+        self.assertAlmostEqual(rc0, 2500.0, places=4)
+        ra3, rc3, m3 = M.preset_baseline("primary_school", 600000.0)
+        self.assertEqual((ra3, m3), (5000.0, 2.03))
+        self.assertAlmostEqual(rc3, 5000.0 / 2.03, places=2)
+
+    def test_overcapacity_detection_and_e2sfca_and_tie_splitting(self):
+        roads = [(1, [(0, 0), (1000, 0)])]
+        # Facility area 500 m² with baseline 500 m² = 100 persons -> cap = 100.0
+        parks = [{"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 500.0}]
+        # 2 residential blocks (1000 m² and 3000 m²), total_population = 200 -> 50 and 150 assigned -> 200 total!
+        blds = [
+            (10, 100.0, 0.0, 1.0, [(100.0, 0.0)], 1000.0),
+            (11, 200.0, 0.0, 1.0, [(200.0, 0.0)], 3000.0),
+        ]
+        res_over = N.analyze(
+            roads,
+            parks,
+            blds,
+            {
+                "thresholds": [500, 750],
+                "enable_capacity": True,
+                "mpyy_preset": "custom",
+                "ref_area_m2": 500.0,
+                "ref_capacity": 100.0,
+                "total_population": 200.0,
+                "max_snap": 50.0,
+            },
+        )
+        alloc = res_over["allocations"][1]
+        self.assertAlmostEqual(alloc["capacity"], 100.0, places=3)
+        self.assertAlmostEqual(alloc["weight"], 200.0, places=3)
+        self.assertAlmostEqual(alloc["load_ratio"], 2.0, places=3)
+        self.assertEqual(alloc["cap_status"], "overcapacity")
+        self.assertGreater(alloc["supply_ratio_r"], 0.0)
+        self.assertAlmostEqual(res_over["building_metrics"][10]["pop"], 50.0, places=3)
+        self.assertAlmostEqual(res_over["building_metrics"][11]["pop"], 150.0, places=3)
+        self.assertGreater(res_over["building_metrics"][10]["fca_score"], 0.0)
+
+        # Within capacity check (80 < 100)
+        res_ok = N.analyze(
+            roads,
+            parks,
+            blds,
+            {
+                "thresholds": [500],
+                "enable_capacity": True,
+                "mpyy_preset": "custom",
+                "ref_area_m2": 500.0,
+                "ref_capacity": 100.0,
+                "total_population": 80.0,
+                "max_snap": 50.0,
+            },
+        )
+        self.assertEqual(res_ok["allocations"][1]["cap_status"], "within_capacity")
+
+        # Tie-splitting between 2 equidistant co-located facilities (500 m²=100 cap vs 1500 m²=300 cap)
+        co_parks = [
+            {"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 500.0},
+            {"id": 2, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 1500.0},
+        ]
+        res_tie = N.analyze(
+            roads,
+            co_parks,
+            [(20, 150.0, 0.0, 1.0, [(150.0, 0.0)], 2000.0)],
+            {
+                "thresholds": [500],
+                "enable_capacity": True,
+                "mpyy_preset": "custom",
+                "ref_area_m2": 500.0,
+                "ref_capacity": 100.0,
+                "total_population": 400.0,
+                "max_snap": 50.0,
+            },
+        )
+        self.assertAlmostEqual(res_tie["allocations"][1]["weight"], 100.0, places=2)
+        self.assertAlmostEqual(res_tie["allocations"][2]["weight"], 300.0, places=2)
+        self.assertAlmostEqual(res_tie["allocations"][1]["load_ratio"], 1.0, places=2)
+        self.assertAlmostEqual(res_tie["allocations"][2]["load_ratio"], 1.0, places=2)
+
+    def test_outward_travel_time_mode(self):
+        roads = [(1, [(0, 0), (2000, 0)])]
+        origins = [{"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 400.0}]
+        dests = [
+            (1, 300.0, 0.0, 1.0),
+            (2, 700.0, 0.0, 1.0),
+            (3, 1100.0, 0.0, 1.0),
+            (4, 1500.0, 0.0, 1.0),
+        ]
+        res = N.analyze(
+            roads,
+            origins,
+            dests,
+            {
+                "analysis_mode": "travel_time",
+                "time_intervals_min": [5, 10, 15],
+                "speed_kmh": 4.8,
+                "max_snap": 50.0,
+            },
+        )
+        self.assertEqual(res["thresholds"], [400.0, 800.0, 1200.0])
+        self.assertEqual(res["stats"]["per_threshold"][400.0]["buildings"], 1)
+        self.assertEqual(res["stats"]["per_threshold"][800.0]["buildings"], 2)
+        self.assertEqual(res["stats"]["per_threshold"][1200.0]["buildings"], 3)
 
 
 if __name__ == "__main__":
