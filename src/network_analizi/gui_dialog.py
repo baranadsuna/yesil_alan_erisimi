@@ -1,23 +1,25 @@
 # -*- coding: utf-8 -*-
 """
-4-Tab Modular Dockable Studio GUI for Accessibility Analysis (Erişim Analizi) v6.1.0.
+Dockable 4-page studio GUI for Network Accessibility Analysis v6.2.0.
 Author / Developer: Baran Adsuna (https://github.com/baranadsuna)
 CRS Standard: EPSG:5253 (TUREF / TM30)
 Dual Compatible: QGIS 3.22+ and QGIS 4.x (Qt5 & Qt6)
 
-Architecture (Each Analysis Independently Isolated on Its Own Page):
-  - Shared Road Network Bar (top)
-  - Page 1 (Route): Pure From -> To street-network route accessibility.
-  - Page 2 (Capacity): Standalone MPYY EK-2 / dynamic capacity & E2SFCA adequacy.
-  - Page 3 (Time): Standalone outward 5 / 10 / 15-min travel-time isochrones.
-  - Page 4 (Settings): Shared network topology, snapping, E2SFCA decay & field overrides.
+Layout:
+  - Header card (title, version / CRS pills, language, dock controls)
+  - Shared road network card with live feature count and CRS check
+  - Page 1 (Route): From -> To street-network route accessibility
+  - Page 2 (Capacity): MPYY EK-2 / dynamic capacity and E2SFCA adequacy
+  - Page 3 (Time): outward 5 / 10 / 15-min travel-time isochrones
+  - Page 4 (Settings): shared network topology, snapping and field overrides
+  - Sticky footer: progress, status, report, and one context-aware run button
 """
 from __future__ import annotations
 
 import os
 import re
 import time
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence, Tuple
 
 from qgis.PyQt.QtCore import QSettings, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QCursor, QPixmap
@@ -29,7 +31,7 @@ from qgis.PyQt.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
-    QGroupBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -48,240 +50,263 @@ from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox
 
 from . import i18n, mpyy_standards, report
 from .analysis_task import AnalysisTask, choose_calc_crs, log
-from .compat import align_right, dock_left, dock_left_right, dock_none, dock_right, layer_filter
+from .compat import align_center, align_right, align_top, dock_left, dock_left_right, dock_none, dock_right, layer_filter
 from .outputs import build_layers
 
-PLUGIN_VERSION = "6.1.0"
+PLUGIN_VERSION = "6.2.0"
 SETTINGS_PREFIX = "UrbanAccessibilityAnalysis_v61/"
 MAX_THRESHOLDS = 10
-SNAP_EDGE_MARGIN_PX = 18  # Only snap when dragged within 18px of extreme outer left/right edge
+SNAP_EDGE_MARGIN_PX = 18  # Only snap when dragged within 18px of the outer left/right edge
 
+TAB_ROUTE, TAB_CAPACITY, TAB_TIME, TAB_SETTINGS = 0, 1, 2, 3
+TAB_ACCENTS = {TAB_ROUTE: "route", TAB_CAPACITY: "capacity", TAB_TIME: "time"}
+TAB_MODES = {TAB_ROUTE: "route_access", TAB_CAPACITY: "capacity_only", TAB_TIME: "travel_time"}
+
+# ----------------------------------------------------------------------
+# Design tokens
+#   ink #0f172a · body #334155 · muted #64748b · line #e2e8f0 · canvas #f1f5f9
+#   primary teal #0f766e · route blue #2563eb · capacity amber #d97706
+#   time emerald #059669 · danger #dc2626
+# @UI@ is replaced at runtime with the absolute path of the ui/ icon folder.
+# ----------------------------------------------------------------------
 STYLE = """
-QDockWidget, QWidget {
-    font-family: "Segoe UI", Arial, sans-serif;
-    color: #1c1917;
-    font-size: 11px;
+QWidget#dockBody, QWidget#pageBody, QScrollArea#pageScroll, QWidget#qt_scrollarea_viewport {
+    background: #f1f5f9;
+}
+QWidget {
+    font-family: "Segoe UI", "Inter", Arial, sans-serif;
+    font-size: 12px;
+    color: #334155;
 }
 QDockWidget::title {
     text-align: left;
-    background: #7c2d12;
-    color: #fafaf9;
-    padding: 5px 10px;
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 6px 10px;
+}
+QScrollArea#pageScroll { border: none; }
+
+/* ---------- Header ---------- */
+QFrame#header {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0f172a, stop:1 #134e4a);
+    border-radius: 12px;
+}
+QLabel#appTitle { color: #ffffff; font-size: 15px; font-weight: 700; background: transparent; }
+QLabel#appSubtitle { color: #99f6e4; font-size: 11px; background: transparent; }
+QLabel#pill {
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: #e2e8f0;
+    border-radius: 9px;
+    padding: 1px 8px;
+    font-size: 10px;
     font-weight: 600;
 }
-QScrollArea {
-    border: none;
-    background-color: transparent;
-}
-QFrame#headerCard {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #431407, stop:0.5 #7c2d12, stop:1 #c2410c);
-    border: 1px solid #ea580c;
-    border-radius: 10px;
-    padding: 8px 10px;
-    margin-bottom: 2px;
-}
-QFrame#roadBar {
-    background: #fff7ed;
-    border: 1px solid #fed7aa;
-    border-radius: 7px;
-    padding: 4px 7px;
-}
-QLabel#appTitle {
-    color: #ffffff;
-    font-weight: bold;
-    font-size: 14px;
-}
-QLabel#appSubtitle {
-    color: #fed7aa;
-    font-size: 10.5px;
-}
-QLabel#badgePill {
-    background: rgba(251, 146, 60, 0.25);
-    border: 1px solid #fb923c;
-    color: #ffedd5;
-    font-size: 9.5px;
-    font-weight: bold;
-    padding: 2px 7px;
-    border-radius: 9px;
-}
-QLabel#crsPill {
-    background: rgba(245, 158, 11, 0.22);
-    border: 1px solid #fbbf24;
-    color: #fef3c7;
-    font-size: 9.5px;
-    font-weight: bold;
-    padding: 2px 7px;
-    border-radius: 9px;
-}
+QLabel#pill[tone="crs"] { color: #5eead4; border: 1px solid rgba(94, 234, 212, 0.55); }
 QPushButton#dockBtn {
-    background: rgba(255, 255, 255, 0.14);
-    border: 1px solid rgba(254, 215, 170, 0.45);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.20);
     border-radius: 6px;
-    color: #fff7ed;
-    font-size: 10px;
-    font-weight: 600;
-    padding: 2px 7px;
-}
-QPushButton#dockBtn:hover {
-    background: rgba(251, 146, 60, 0.45);
-    border-color: #fdba74;
-    color: #ffffff;
-}
-QComboBox#langSelector {
-    background: #fff7ed;
-    border: 1px solid #fdba74;
-    border-radius: 10px;
-    padding: 2px 8px;
-    font-weight: bold;
-    color: #7c2d12;
-    font-size: 10.5px;
-}
-QTabWidget::pane {
-    border: 1px solid #e7e5e4;
-    border-radius: 8px;
-    background: #ffffff;
-    padding: 4px;
-}
-QTabBar::tab {
-    background: #f5f5f4;
-    border: 1px solid #e7e5e4;
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    padding: 5px 8px;
-    margin-right: 2px;
-    font-size: 10.5px;
-    color: #57534e;
-}
-QTabBar::tab:selected {
-    background: #ffffff;
-    border-bottom: 2px solid #ea580c;
-    color: #9a3412;
-    font-weight: bold;
-}
-QGroupBox {
-    font-weight: bold;
-    border: 1px solid #e7e5e4;
-    border-radius: 8px;
-    margin-top: 10px;
-    padding-top: 9px;
-    background-color: #fafaf9;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    padding: 0 6px;
-    color: #292524;
-    font-size: 11px;
-}
-QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
-    border: 1px solid #d6d3d1;
-    border-radius: 6px;
-    padding: 4px 7px;
-    background: #ffffff;
-    min-height: 21px;
-    color: #1c1917;
-}
-QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {
-    border: 1.5px solid #ea580c;
-    background: #ffffff;
-}
-QPushButton#presetButton {
-    background: #fafaf9;
-    border: 1px solid #d6d3d1;
-    border-radius: 10px;
-    padding: 3px 8px;
-    font-size: 10px;
-    color: #44403c;
-}
-QPushButton#presetButton:hover {
-    background: #fff7ed;
-    border-color: #ea580c;
-    color: #9a3412;
-}
-QPushButton#runButton {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ea580c, stop:1 #c2410c);
-    color: #ffffff;
-    font-weight: bold;
+    color: #e2e8f0;
+    min-width: 26px; max-width: 26px;
+    min-height: 22px; max-height: 22px;
+    padding: 0px;
     font-size: 12px;
-    padding: 8px 12px;
+}
+QPushButton#dockBtn:hover { background: rgba(255, 255, 255, 0.22); color: #ffffff; }
+QComboBox#langSelector {
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: #f8fafc;
     border-radius: 7px;
-    border: none;
-}
-QPushButton#runButton:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #c2410c, stop:1 #9a3412);
-}
-QPushButton#runButton[running="true"] {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #dc2626, stop:1 #b91c1c);
-}
-QPushButton#capRunButton {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #b45309, stop:1 #92400e);
-    color: #ffffff;
-    font-weight: bold;
-    font-size: 11.5px;
-    padding: 7px 12px;
-    border-radius: 7px;
-    border: none;
-}
-QPushButton#capRunButton:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #92400e, stop:1 #78350f);
-}
-QPushButton#ttRunButton {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #059669, stop:1 #0d9488);
-    color: #ffffff;
-    font-weight: bold;
-    font-size: 11.5px;
-    padding: 7px 12px;
-    border-radius: 7px;
-    border: none;
-}
-QPushButton#ttRunButton:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #047857, stop:1 #0f766e);
-}
-QPushButton#secondaryBtn {
-    background: #f5f5f4;
-    border: 1px solid #d6d3d1;
-    border-radius: 6px;
-    padding: 6px 9px;
+    padding: 2px 22px 2px 8px;
+    min-height: 20px;
     font-size: 11px;
-    color: #44403c;
+    font-weight: 600;
 }
-QPushButton#secondaryBtn:hover {
-    background: #e7e5e4;
-    color: #1c1917;
+QComboBox#langSelector::down-arrow { image: url("@UI@/chevron-down-light.svg"); width: 10px; height: 10px; }
+
+/* ---------- Tabs (underline navigation) ---------- */
+QTabWidget::pane { border: none; top: 0px; background: #f1f5f9; }
+QTabBar::tab {
+    background: transparent;
+    color: #64748b;
+    border: none;
+    border-bottom: 2px solid #e2e8f0;
+    padding: 7px 6px;
+    font-weight: 600;
 }
-QProgressBar {
-    border: 1px solid #d6d3d1;
-    border-radius: 6px;
-    text-align: center;
-    height: 13px;
-    font-size: 9.5px;
-    background: #fafaf9;
-}
-QProgressBar::chunk {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #fb923c, stop:1 #ea580c);
-    border-radius: 5px;
-}
-QLabel#statusHint {
-    color: #57534e;
-    font-size: 10.5px;
-}
-QLabel#previewBox {
-    color: #9a3412;
-    background: #fff7ed;
-    border: 1px solid #fed7aa;
-    border-radius: 6px;
-    padding: 5px 7px;
+QTabBar::tab:hover { color: #0f172a; border-bottom: 2px solid #cbd5e1; }
+QTabBar::tab:selected { color: #0f766e; border-bottom: 2px solid #0f766e; }
+
+/* ---------- Cards ---------- */
+QFrame#card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; }
+QLabel#cardTitle { color: #0f172a; font-size: 12px; font-weight: 700; background: transparent; }
+QLabel#stepBadge {
+    min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
+    border-radius: 10px;
+    background: #0f766e;
+    color: #ffffff;
     font-size: 10px;
+    font-weight: 700;
 }
-QLabel#ttBanner {
-    color: #065f46;
-    background: #ecfdf5;
-    border: 1px solid #a7f3d0;
-    border-radius: 6px;
-    padding: 6px 8px;
-    font-size: 10.5px;
+QLabel#stepBadge[accent="route"] { background: #2563eb; }
+QLabel#stepBadge[accent="capacity"] { background: #d97706; }
+QLabel#stepBadge[accent="time"] { background: #059669; }
+QLabel#stepBadge[accent="neutral"] { background: #e2e8f0; color: #334155; }
+QLabel#fieldLabel { color: #475569; font-size: 11px; font-weight: 600; background: transparent; }
+QLabel#hint { color: #64748b; font-size: 11px; background: transparent; }
+
+QLabel#pageIntro { border-radius: 8px; padding: 8px 10px; font-size: 11px; }
+QLabel#pageIntro[accent="route"] { background: #eff6ff; color: #1e3a8a; }
+QLabel#pageIntro[accent="capacity"] { background: #fffbeb; color: #78350f; }
+QLabel#pageIntro[accent="time"] { background: #ecfdf5; color: #065f46; }
+QLabel#pageIntro[accent="neutral"] { background: #ffffff; color: #475569; border: 1px solid #e2e8f0; }
+
+QLabel#preview {
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-size: 11px;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    color: #334155;
 }
+QLabel#preview[accent="capacity"] { background: #fffbeb; border: 1px dashed #fcd34d; color: #78350f; }
+QLabel#preview[accent="time"] { background: #ecfdf5; border: 1px dashed #6ee7b7; color: #065f46; }
+
+QLabel#roadsInfo { font-size: 11px; background: transparent; }
+QLabel#roadsInfo[state="ok"] { color: #047857; }
+QLabel#roadsInfo[state="warn"] { color: #b45309; }
+QLabel#roadsInfo[state="empty"] { color: #64748b; }
+
+/* ---------- Inputs ---------- */
+QLineEdit#textInput, QComboBox, QDoubleSpinBox {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    padding: 4px 8px;
+    min-height: 22px;
+    color: #0f172a;
+    selection-background-color: #99f6e4;
+    selection-color: #0f172a;
+}
+QComboBox { padding-right: 26px; }
+QLineEdit#textInput:hover, QComboBox:hover, QDoubleSpinBox:hover { border: 1px solid #94a3b8; }
+QLineEdit#textInput:focus, QComboBox:focus, QDoubleSpinBox:focus { border: 2px solid #0f766e; }
+QLineEdit#textInput:disabled, QComboBox:disabled, QDoubleSpinBox:disabled { background: #f1f5f9; color: #94a3b8; }
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 24px;
+    border: none;
+}
+QComboBox::down-arrow { image: url("@UI@/chevron-down.svg"); width: 11px; height: 11px; }
+QComboBox QAbstractItemView {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #0f172a;
+    selection-background-color: #ccfbf1;
+    selection-color: #0f172a;
+    outline: 0px;
+}
+QDoubleSpinBox { padding-right: 24px; }
+QDoubleSpinBox::up-button {
+    subcontrol-origin: padding; subcontrol-position: top right;
+    width: 22px; height: 15px;
+    border: none; border-left: 1px solid #e2e8f0;
+    background: #f8fafc; border-top-right-radius: 7px;
+}
+QDoubleSpinBox::down-button {
+    subcontrol-origin: padding; subcontrol-position: bottom right;
+    width: 22px; height: 15px;
+    border: none; border-left: 1px solid #e2e8f0;
+    background: #f8fafc; border-bottom-right-radius: 7px;
+}
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover { background: #e2e8f0; }
+QDoubleSpinBox::up-arrow { image: url("@UI@/chevron-up.svg"); width: 9px; height: 9px; }
+QDoubleSpinBox::down-arrow { image: url("@UI@/chevron-down.svg"); width: 9px; height: 9px; }
+
+QCheckBox { spacing: 8px; color: #334155; background: transparent; }
+QCheckBox::indicator {
+    width: 16px; height: 16px;
+    border: 1px solid #94a3b8;
+    border-radius: 4px;
+    background: #ffffff;
+}
+QCheckBox::indicator:hover { border: 1px solid #0f766e; }
+QCheckBox::indicator:checked { background: #0f766e; border: 1px solid #0f766e; image: url("@UI@/check.svg"); }
+QCheckBox::indicator:disabled { background: #f1f5f9; border: 1px solid #cbd5e1; }
+
+/* ---------- Preset chips ---------- */
+QPushButton#chip {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 9px;
+    padding: 3px 8px;
+    min-height: 18px;
+    font-size: 11px;
+    color: #334155;
+}
+QPushButton#chip:hover { border: 1px solid #64748b; color: #0f172a; }
+QPushButton#chip:checked { background: #0f766e; border: 1px solid #0f766e; color: #ffffff; }
+QPushButton#chip[accent="route"]:checked { background: #2563eb; border: 1px solid #2563eb; }
+QPushButton#chip[accent="time"]:checked { background: #059669; border: 1px solid #059669; }
+
+/* ---------- Footer ---------- */
+QFrame#footer { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; }
+QProgressBar {
+    border: none;
+    background: #e2e8f0;
+    border-radius: 3px;
+    min-height: 6px; max-height: 6px;
+}
+QProgressBar::chunk { background: #0f766e; border-radius: 3px; }
+QLabel#statusLine { color: #475569; font-size: 11px; background: transparent; }
+QPushButton#ghostBtn {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: #334155;
+    font-weight: 600;
+}
+QPushButton#ghostBtn:hover { background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; }
+QPushButton#runButton {
+    background: #0f766e;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 8px 14px;
+    border: none;
+    border-radius: 8px;
+}
+QPushButton#runButton:hover { background: #115e59; }
+QPushButton#runButton[accent="route"] { background: #2563eb; }
+QPushButton#runButton[accent="route"]:hover { background: #1d4ed8; }
+QPushButton#runButton[accent="capacity"] { background: #d97706; }
+QPushButton#runButton[accent="capacity"]:hover { background: #b45309; }
+QPushButton#runButton[accent="time"] { background: #059669; }
+QPushButton#runButton[accent="time"]:hover { background: #047857; }
+QPushButton#runButton[running="true"] { background: #dc2626; }
+QPushButton#runButton[running="true"]:hover { background: #b91c1c; }
+
+/* ---------- Report dialog ---------- */
+QDialog#reportDialog { background: #f1f5f9; }
+QDialog#reportDialog QTextBrowser {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 6px;
+}
+QCheckBox#bareCheck { spacing: 0px; }
+QLabel#checkLabel { color: #334155; background: transparent; }
+QLabel#checkLabel:disabled { color: #94a3b8; }
+QScrollBar:vertical { background: transparent; width: 9px; margin: 2px 1px 2px 2px; }
+QScrollBar::handle:vertical { background: #cbd5e1; border-radius: 3px; min-height: 32px; }
+QScrollBar::handle:vertical:hover { background: #94a3b8; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QToolTip { background: #0f172a; color: #f8fafc; border: none; padding: 5px 7px; }
 """
 
 
@@ -306,9 +331,112 @@ def parse_thresholds(text: str) -> List[float]:
     return sorted_vals
 
 
+def _repolish(widget: QWidget) -> None:
+    """Re-applies the stylesheet after a dynamic property change."""
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def _field_on(layer: Any, field: Optional[str]) -> str:
+    """Returns `field` only when it exists on `layer` (layers may differ per page)."""
+    if not field or layer is None:
+        return ""
+    try:
+        return field if layer.fields().indexFromName(field) >= 0 else ""
+    except Exception:
+        return ""
+
+
+class _ClickLabel(QLabel):
+    clicked = pyqtSignal()
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 (Qt override)
+        super(_ClickLabel, self).mouseReleaseEvent(event)
+        if self.isEnabled():
+            self.clicked.emit()
+
+
+class WrapCheckBox(QWidget):
+    """
+    Checkbox whose caption word-wraps, so long translated captions never force the
+    narrow dock wider than the screen. Mirrors the QCheckBox API the dock uses.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super(WrapCheckBox, self).__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setSpacing(6)
+        self.box = QCheckBox()
+        self.box.setObjectName("bareCheck")
+        self.label = _ClickLabel()
+        self.label.setObjectName("checkLabel")
+        self.label.setWordWrap(True)
+        self.label.clicked.connect(self.box.toggle)
+        lay.addWidget(self.box, 0, align_top())
+        lay.addWidget(self.label, 1)
+
+    @property
+    def toggled(self) -> Any:
+        return self.box.toggled
+
+    def setText(self, text: str) -> None:
+        self.label.setText(text)
+
+    def text(self) -> str:
+        return self.label.text()
+
+    def setToolTip(self, text: str) -> None:
+        self.box.setToolTip(text)
+        self.label.setToolTip(text)
+
+    def isChecked(self) -> bool:
+        return self.box.isChecked()
+
+    def setChecked(self, checked: bool) -> None:
+        self.box.setChecked(bool(checked))
+
+
+class SectionCard(QFrame):
+    """White rounded card with an optional numbered badge and a title row."""
+
+    def __init__(self, step: str = "", accent: str = "neutral", parent: Optional[QWidget] = None):
+        super(SectionCard, self).__init__(parent)
+        self.setObjectName("card")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 10, 12, 12)
+        outer.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self._badge = QLabel(step)
+        self._badge.setObjectName("stepBadge")
+        self._badge.setProperty("accent", accent)
+        self._badge.setAlignment(align_center())
+        self._badge.setVisible(bool(step))
+        self._title = QLabel()
+        self._title.setObjectName("cardTitle")
+        self._title.setWordWrap(True)
+        head.addWidget(self._badge)
+        head.addWidget(self._title, 1)
+        outer.addLayout(head)
+
+        self.body = QVBoxLayout()
+        self.body.setSpacing(6)
+        outer.addLayout(self.body)
+
+    def setTitle(self, text: str) -> None:
+        self._title.setText(text)
+
+    def title(self) -> str:
+        return self._title.text()
+
+
 class GreenAccessDockWidget(QDockWidget):
     """
-    4-Tab Independent Analysis Studio for Route Access, MPYY Capacity, and Travel-Time.
+    4-page studio for Route Access, MPYY Capacity, and Travel-Time analyses.
     """
     closingPlugin = pyqtSignal()
 
@@ -324,13 +452,19 @@ class GreenAccessDockWidget(QDockWidget):
         self._calc_crs = None
         self._crs_note = ""
         self._params: Optional[dict] = None
+        self._last_result: Optional[dict] = None
+        self._last_elapsed = 0.0
+        self._report_html = ""
         self._current_lang = "en"
+        self._last_analysis_tab = TAB_ROUTE
         self._plugin_dir = os.path.dirname(os.path.abspath(__file__))
         self._cap_origin_custom = False
         self._cap_dest_custom = False
         self._tt_origin_custom = False
         self._tt_dest_custom = False
         self._report_dlg: Optional[QDialog] = None
+        self._dist_chips: List[Tuple[QPushButton, str]] = []
+        self._time_chips: List[Tuple[QPushButton, str]] = []
 
         self._build_ui()
         self._load_settings()
@@ -340,7 +474,7 @@ class GreenAccessDockWidget(QDockWidget):
         return i18n.tr(key, self._current_lang, *args, **kwargs)
 
     # ==================================================================
-    # Reduced Snap Threshold & Explicit Dock Controls
+    # Reduced snap threshold & explicit dock controls
     # ==================================================================
     def _on_floating_changed(self, floating: bool) -> None:
         if floating:
@@ -376,14 +510,9 @@ class GreenAccessDockWidget(QDockWidget):
         self.setFloating(True)
         if self.iface and self.iface.mainWindow():
             mw = self.iface.mainWindow().geometry()
-            w = max(self.width(), 415)
-            h = max(self.height(), 600)
-            self.setGeometry(
-                mw.center().x() - w // 2,
-                mw.center().y() - h // 2,
-                w,
-                h,
-            )
+            w = max(self.width(), 420)
+            h = max(self.height(), 640)
+            self.setGeometry(mw.center().x() - w // 2, mw.center().y() - h // 2, w, h)
         self.show()
         self.raise_()
 
@@ -395,7 +524,7 @@ class GreenAccessDockWidget(QDockWidget):
         self.show()
 
     # ==================================================================
-    # UI Helpers & Layout
+    # Widget factories
     # ==================================================================
     def _spin(
         self,
@@ -411,6 +540,7 @@ class GreenAccessDockWidget(QDockWidget):
         s.setRange(lo, hi)
         s.setValue(val)
         s.setSingleStep(step)
+        s.setMinimumWidth(118)
         if suffix:
             s.setSuffix(suffix)
         return s
@@ -425,23 +555,151 @@ class GreenAccessDockWidget(QDockWidget):
         combo.setMinimumContentsLength(6)
         combo.setMinimumWidth(80)
 
+    @staticmethod
+    def _field_label() -> QLabel:
+        lbl = QLabel()
+        lbl.setObjectName("fieldLabel")
+        lbl.setWordWrap(True)
+        return lbl
+
+    @staticmethod
+    def _labeled(layout: QVBoxLayout, label: QLabel, widget: QWidget) -> None:
+        """Label stacked above its input (best fit for narrow docks)."""
+        box = QVBoxLayout()
+        box.setSpacing(3)
+        box.addWidget(label)
+        box.addWidget(widget)
+        layout.addLayout(box)
+
+    @staticmethod
+    def _inline(layout: QVBoxLayout, label: QLabel, widget: QWidget) -> None:
+        """Label on the left, compact numeric input on the right."""
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(label, 1)
+        row.addWidget(widget)
+        layout.addLayout(row)
+
+    @staticmethod
+    def _intro(accent: str) -> QLabel:
+        lbl = QLabel()
+        lbl.setObjectName("pageIntro")
+        lbl.setProperty("accent", accent)
+        lbl.setWordWrap(True)
+        return lbl
+
+    @staticmethod
+    def _page() -> Tuple[QScrollArea, QVBoxLayout]:
+        """Each page scrolls on its own so the tab bar and footer stay fixed."""
+        scroll = QScrollArea()
+        scroll.setObjectName("pageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame if hasattr(QFrame, "Shape") else QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if hasattr(Qt, "ScrollBarPolicy") else Qt.ScrollBarAlwaysOff
+        )
+        body = QWidget()
+        body.setObjectName("pageBody")
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 10, 4, 10)
+        lay.setSpacing(10)
+        scroll.setWidget(body)
+        return scroll, lay
+
+    def _chip_grid(
+        self,
+        presets: Sequence[Tuple[str, str]],
+        target: QLineEdit,
+        accent: str,
+        store: List[Tuple[QPushButton, str]],
+    ) -> QGridLayout:
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(5)
+        grid.setVerticalSpacing(5)
+        for i, (label, text) in enumerate(presets):
+            b = QPushButton(label)
+            b.setObjectName("chip")
+            b.setProperty("accent", accent)
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor if hasattr(Qt, "CursorShape") else Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, t=text: target.setText(t))
+            grid.addWidget(b, i // 2, i % 2)
+            store.append((b, text))
+        target.textChanged.connect(lambda txt, s=store: self._sync_chips(s, txt))
+        return grid
+
+    @staticmethod
+    def _sync_chips(store: List[Tuple[QPushButton, str]], text: str) -> None:
+        """Highlights the preset chip that matches the typed thresholds."""
+        try:
+            current = parse_thresholds(text)
+        except ValueError:
+            current = []
+        for btn, preset in store:
+            try:
+                btn.setChecked(parse_thresholds(preset) == current)
+            except ValueError:
+                btn.setChecked(False)
+
+    # ==================================================================
+    # Main layout
+    # ==================================================================
     def _build_ui(self) -> None:
-        self.setStyleSheet(STYLE)
+        ui_dir = os.path.join(self._plugin_dir, "ui").replace("\\", "/")
+        self.setStyleSheet(STYLE.replace("@UI@", ui_dir))
 
         outer = QWidget()
+        outer.setObjectName("dockBody")
         root = QVBoxLayout(outer)
-        root.setContentsMargins(7, 7, 7, 7)
-        root.setSpacing(5)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(8)
 
-        # --- Header Card ---
+        root.addWidget(self._build_header())
+        root.addWidget(self._build_road_card())
+
+        # --- 4 independent pages ---
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("modernTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.tabBar().setExpanding(True)
+        self.tabs.tabBar().setDrawBase(False)
+
+        self.tab_route = self._create_route_tab()
+        self.tab_capacity = self._create_capacity_tab()
+        self.tab_time = self._create_travel_time_tab()
+        self.tab_adv = self._create_settings_tab()
+
+        self.tabs.addTab(self.tab_route, "Route")
+        self.tabs.addTab(self.tab_capacity, "Capacity")
+        self.tabs.addTab(self.tab_time, "Time")
+        self.tabs.addTab(self.tab_adv, "Settings")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        root.addWidget(self.tabs, 1)
+
+        root.addWidget(self._build_footer())
+
+        self.setWidget(outer)
+        self._build_report_dialog()
+
+        # Auto-detect layers and keep sub-page combos synced initially
+        self._guess_layers()
+        self._sync_subpage_layers_from_route()
+        self._update_roads_info()
+        self._update_capacity_preview()
+        self._update_tt_preview()
+
+    def _build_header(self) -> QFrame:
         self.header_card = QFrame()
-        self.header_card.setObjectName("headerCard")
+        self.header_card.setObjectName("header")
         h_lay = QVBoxLayout(self.header_card)
-        h_lay.setContentsMargins(6, 5, 6, 5)
-        h_lay.setSpacing(4)
+        h_lay.setContentsMargins(12, 10, 12, 10)
+        h_lay.setSpacing(8)
 
         top_row = QHBoxLayout()
+        top_row.setSpacing(10)
         self.lbl_icon = QLabel()
+        self.lbl_icon.setStyleSheet("background: transparent;")
         icon_path = os.path.join(self._plugin_dir, "icon.png")
         if os.path.exists(icon_path):
             pix = QPixmap(icon_path).scaled(
@@ -459,142 +717,128 @@ class GreenAccessDockWidget(QDockWidget):
         title_vbox.setSpacing(1)
         self.lbl_app_title = QLabel("Accessibility Analysis")
         self.lbl_app_title.setObjectName("appTitle")
-        self.lbl_app_subtitle = QLabel("Network Route, MPYY Capacity & Travel-Time Studio")
+        self.lbl_app_subtitle = QLabel()
         self.lbl_app_subtitle.setObjectName("appSubtitle")
         self.lbl_app_subtitle.setWordWrap(True)
         title_vbox.addWidget(self.lbl_app_title)
         title_vbox.addWidget(self.lbl_app_subtitle)
         top_row.addLayout(title_vbox, 1)
+        h_lay.addLayout(top_row)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(5)
+        fixed_pol = QSizePolicy.Policy.Maximum if hasattr(QSizePolicy, "Policy") else QSizePolicy.Maximum
+        self.badge_ver = QLabel(f"v{PLUGIN_VERSION}")
+        self.badge_ver.setObjectName("pill")
+        self.badge_ver.setSizePolicy(fixed_pol, fixed_pol)
+        self.badge_crs = QLabel("EPSG:5253")
+        self.badge_crs.setObjectName("pill")
+        self.badge_crs.setProperty("tone", "crs")
+        self.badge_crs.setSizePolicy(fixed_pol, fixed_pol)
+        meta_row.addWidget(self.badge_ver)
+        meta_row.addWidget(self.badge_crs)
+        meta_row.addStretch(1)
 
         self.cmb_lang = QComboBox()
         self.cmb_lang.setObjectName("langSelector")
+        self.cmb_lang.setSizePolicy(fixed_pol, fixed_pol)
         for code, label in i18n.LANGUAGES.items():
             self.cmb_lang.addItem(label, code)
         self.cmb_lang.currentIndexChanged.connect(self._on_language_changed)
-        top_row.addWidget(self.cmb_lang)
-        h_lay.addLayout(top_row)
+        meta_row.addWidget(self.cmb_lang)
 
-        badge_row = QHBoxLayout()
-        badge_row.setSpacing(4)
-        fixed_pol = QSizePolicy.Policy.Maximum if hasattr(QSizePolicy, "Policy") else QSizePolicy.Maximum
-        self.badge_ver = QLabel(f"v{PLUGIN_VERSION}")
-        self.badge_ver.setObjectName("badgePill")
-        self.badge_ver.setSizePolicy(fixed_pol, fixed_pol)
-        self.badge_crs = QLabel("EPSG:5253")
-        self.badge_crs.setObjectName("crsPill")
-        self.badge_crs.setSizePolicy(fixed_pol, fixed_pol)
-        badge_row.addWidget(self.badge_ver)
-        badge_row.addWidget(self.badge_crs)
-        badge_row.addStretch(1)
+        self.btn_dock_l = QPushButton("←")
+        self.btn_dock_f = QPushButton("⤢")
+        self.btn_dock_r = QPushButton("→")
+        for btn, slot in (
+            (self.btn_dock_l, self._dock_to_left),
+            (self.btn_dock_f, self._undock_free),
+            (self.btn_dock_r, self._dock_to_right),
+        ):
+            btn.setObjectName("dockBtn")
+            btn.clicked.connect(slot)
+            meta_row.addWidget(btn)
+        h_lay.addLayout(meta_row)
+        return self.header_card
 
-        self.btn_dock_l = QPushButton("⬅ Left")
-        self.btn_dock_l.setObjectName("dockBtn")
-        self.btn_dock_l.clicked.connect(self._dock_to_left)
-        self.btn_dock_f = QPushButton("🪟 Float")
-        self.btn_dock_f.setObjectName("dockBtn")
-        self.btn_dock_f.clicked.connect(self._undock_free)
-        self.btn_dock_r = QPushButton("Right ➡")
-        self.btn_dock_r.setObjectName("dockBtn")
-        self.btn_dock_r.clicked.connect(self._dock_to_right)
-
-        badge_row.addWidget(self.btn_dock_l)
-        badge_row.addWidget(self.btn_dock_f)
-        badge_row.addWidget(self.btn_dock_r)
-        h_lay.addLayout(badge_row)
-        root.addWidget(self.header_card)
-
-        # --- Compact Shared Road Network Bar ---
+    def _build_road_card(self) -> QFrame:
         self.road_bar = QFrame()
-        self.road_bar.setObjectName("roadBar")
-        rb_lay = QHBoxLayout(self.road_bar)
-        rb_lay.setContentsMargins(6, 4, 6, 4)
-        rb_lay.setSpacing(6)
-        self.lbl_roads = QLabel("Road network:")
-        self.lbl_roads.setStyleSheet("font-weight: bold; color: #7c2d12;")
+        self.road_bar.setObjectName("card")
+        rb = QVBoxLayout(self.road_bar)
+        rb.setContentsMargins(12, 9, 12, 10)
+        rb.setSpacing(5)
+
+        self.lbl_roads = QLabel()
+        self.lbl_roads.setObjectName("cardTitle")
         self.cmb_roads = QgsMapLayerComboBox()
         self.cmb_roads.setFilters(layer_filter("LineLayer"))
         self._combo_policy(self.cmb_roads)
-        rb_lay.addWidget(self.lbl_roads)
-        rb_lay.addWidget(self.cmb_roads, 1)
-        root.addWidget(self.road_bar)
+        self.lbl_roads_info = QLabel()
+        self.lbl_roads_info.setObjectName("roadsInfo")
+        self.lbl_roads_info.setWordWrap(True)
 
-        # --- 4 Independent Pages inside ScrollArea ---
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if hasattr(Qt, "ScrollBarPolicy") else Qt.ScrollBarAlwaysOff
-        )
+        rb.addWidget(self.lbl_roads)
+        rb.addWidget(self.cmb_roads)
+        rb.addWidget(self.lbl_roads_info)
+        self.cmb_roads.layerChanged.connect(self._update_roads_info)
+        return self.road_bar
 
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("modernTabs")
+    def _build_footer(self) -> QFrame:
+        footer = QFrame()
+        footer.setObjectName("footer")
+        f_lay = QVBoxLayout(footer)
+        f_lay.setContentsMargins(10, 9, 10, 10)
+        f_lay.setSpacing(7)
 
-        self.tab_route = self._create_route_tab()
-        self.tab_capacity = self._create_capacity_tab()
-        self.tab_time = self._create_travel_time_tab()
-        self.tab_adv = self._create_settings_tab()
-
-        self.tabs.addTab(self.tab_route, "Route")
-        self.tabs.addTab(self.tab_capacity, "Capacity")
-        self.tabs.addTab(self.tab_time, "Time")
-        self.tabs.addTab(self.tab_adv, "Settings")
-        self.tabs.currentChanged.connect(lambda _i: self._update_bottom_run_text())
-
-        self.scroll_area.setWidget(self.tabs)
-        root.addWidget(self.scroll_area, 1)
-
-        # --- Progress Bar & Status ---
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
-        root.addWidget(self.progress)
+        self.progress.setTextVisible(False)
+        f_lay.addWidget(self.progress)
 
         self.lbl_status = QLabel("Ready")
-        self.lbl_status.setObjectName("statusHint")
-        root.addWidget(self.lbl_status)
+        self.lbl_status.setObjectName("statusLine")
+        self.lbl_status.setWordWrap(True)
+        f_lay.addWidget(self.lbl_status)
 
-        # --- Sticky Bottom Action Bar ---
         action_row = QHBoxLayout()
-        action_row.setSpacing(4)
+        action_row.setSpacing(6)
         self.btn_about = QPushButton()
-        self.btn_about.setObjectName("secondaryBtn")
+        self.btn_about.setObjectName("ghostBtn")
         self.btn_about.clicked.connect(self._on_about_clicked)
 
         self.btn_report = QPushButton()
-        self.btn_report.setObjectName("secondaryBtn")
+        self.btn_report.setObjectName("ghostBtn")
         self.btn_report.clicked.connect(self._show_report_dialog)
 
         self.btn_run = QPushButton()
         self.btn_run.setObjectName("runButton")
         self.btn_run.setProperty("running", False)
+        self.btn_run.setProperty("accent", "route")
+        self.btn_run.setCursor(
+            Qt.CursorShape.PointingHandCursor if hasattr(Qt, "CursorShape") else Qt.PointingHandCursor
+        )
         self.btn_run.clicked.connect(self._on_run_clicked)
 
         action_row.addWidget(self.btn_about)
         action_row.addWidget(self.btn_report)
-        action_row.addStretch(1)
-        action_row.addWidget(self.btn_run, 2)
-        root.addLayout(action_row)
-
-        self.setWidget(outer)
-        self._build_report_dialog()
-
-        # Auto-detect layers and keep sub-page combos synced initially
-        self._guess_layers()
-        self._sync_subpage_layers_from_route()
-        self._update_capacity_preview()
-        self._update_tt_preview()
+        action_row.addWidget(self.btn_run, 1)
+        f_lay.addLayout(action_row)
+        return footer
 
     def _build_report_dialog(self) -> None:
         self._report_dlg = QDialog(self)
-        self._report_dlg.resize(680, 560)
+        self._report_dlg.setObjectName("reportDialog")
+        self._report_dlg.resize(720, 600)
         lay = QVBoxLayout(self._report_dlg)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
         self.txt_report = QTextBrowser()
         self.txt_report.setOpenExternalLinks(True)
         lay.addWidget(self.txt_report, 1)
 
         btn_row = QHBoxLayout()
         self.btn_save_report = QPushButton()
-        self.btn_save_report.setObjectName("secondaryBtn")
+        self.btn_save_report.setObjectName("ghostBtn")
         self.btn_save_report.clicked.connect(self._save_report)
         btn_row.addStretch(1)
         btn_row.addWidget(self.btn_save_report, 0, align_right())
@@ -608,156 +852,120 @@ class GreenAccessDockWidget(QDockWidget):
             self._report_dlg.activateWindow()
 
     # ==================================================================
-    # Page 1: Route Access (From -> To Street Network Distances Only)
+    # Page 1: Route access (From -> To street-network distances)
     # ==================================================================
     def _create_route_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        page, lay = self._page()
+        self.lbl_route_intro = self._intro("route")
+        lay.addWidget(self.lbl_route_intro)
 
-        self.grp_layers = QGroupBox()
-        f = QVBoxLayout(self.grp_layers)
-        f.setContentsMargins(8, 10, 8, 8)
-        f.setSpacing(4)
-
+        self.grp_layers = SectionCard("1", "route")
+        f = self.grp_layers.body
         self.cmb_parks = QgsMapLayerComboBox()
         self.cmb_parks.setFilters(layer_filter("PolygonLayer", "PointLayer"))
-
         self.cmb_buildings = QgsMapLayerComboBox()
         self.cmb_buildings.setFilters(layer_filter("PolygonLayer", "PointLayer"))
         self.cmb_buildings.setAllowEmptyLayer(True)
-
         self.cmb_bldg_mode = QComboBox()
         self.cmb_bldg_mode.addItem("Closest road-facing facade to From", "facade")
         self.cmb_bldg_mode.addItem("Polygon centroid", "centroid")
+        self.chk_selected = WrapCheckBox()
 
-        self.chk_selected = QCheckBox()
-
-        self.lbl_parks = QLabel()
-        self.lbl_buildings = QLabel()
-        self.lbl_bldg_mode = QLabel()
-
+        self.lbl_parks = self._field_label()
+        self.lbl_buildings = self._field_label()
+        self.lbl_bldg_mode = self._field_label()
         for lbl, wdg in (
             (self.lbl_parks, self.cmb_parks),
             (self.lbl_buildings, self.cmb_buildings),
             (self.lbl_bldg_mode, self.cmb_bldg_mode),
         ):
             self._combo_policy(wdg)
-            f.addWidget(lbl)
-            f.addWidget(wdg)
+            self._labeled(f, lbl, wdg)
         f.addWidget(self.chk_selected)
         lay.addWidget(self.grp_layers)
 
-        self.grp_thresholds = QGroupBox()
-        v = QVBoxLayout(self.grp_thresholds)
-        v.setContentsMargins(8, 10, 8, 8)
-        v.setSpacing(5)
-
+        self.grp_thresholds = SectionCard("2", "route")
+        v = self.grp_thresholds.body
         self.txt_distances = QLineEdit("500, 750, 1000")
+        self.txt_distances.setObjectName("textInput")
         v.addWidget(self.txt_distances)
-
-        pr = QHBoxLayout()
-        pr.setSpacing(3)
-        for label, text in (
-            ("250·500", "250, 500"),
-            ("500·750·1000", "500, 750, 1000"),
-            ("300·500·1000", "300, 500, 1000"),
-            ("400·800·1200", "400, 800, 1200"),
-        ):
-            b = QPushButton(label)
-            b.setObjectName("presetButton")
-            b.clicked.connect(lambda _=False, t=text: self.txt_distances.setText(t))
-            pr.addWidget(b)
-        pr.addStretch(1)
-        v.addLayout(pr)
-
+        v.addLayout(
+            self._chip_grid(
+                (
+                    ("250 · 500", "250, 500"),
+                    ("500 · 750 · 1000", "500, 750, 1000"),
+                    ("300 · 500 · 1000", "300, 500, 1000"),
+                    ("400 · 800 · 1200", "400, 800, 1200"),
+                ),
+                self.txt_distances,
+                "route",
+                self._dist_chips,
+            )
+        )
         self.lbl_thresholds_hint = QLabel()
-        self.lbl_thresholds_hint.setObjectName("statusHint")
+        self.lbl_thresholds_hint.setObjectName("hint")
         self.lbl_thresholds_hint.setWordWrap(True)
         v.addWidget(self.lbl_thresholds_hint)
 
-        # Clean optional Route geometry extras (off by default so Route outputs stay tidy)
-        self.chk_poly = QCheckBox()
-        self.chk_poly.setChecked(False)
-        self.chk_circ = QCheckBox()
-        self.chk_circ.setChecked(False)
+        # Optional geometry extras (off by default so Route outputs stay tidy)
+        self.chk_poly = WrapCheckBox()
+        self.chk_circ = WrapCheckBox()
         v.addWidget(self.chk_poly)
         v.addWidget(self.chk_circ)
         lay.addWidget(self.grp_thresholds)
-
-        self.btn_run_route = QPushButton()
-        self.btn_run_route.setObjectName("runButton")
-        self.btn_run_route.clicked.connect(lambda: self._start(mode="route_access"))
-        lay.addWidget(self.btn_run_route)
         lay.addStretch(1)
 
         self.cmb_parks.layerChanged.connect(self._on_route_from_changed)
         self.cmb_buildings.layerChanged.connect(self._on_route_to_changed)
-        return w
+        return page
 
     # ==================================================================
-    # Page 2: Standalone MPYY & Dynamic Capacity Analysis
+    # Page 2: MPYY & dynamic capacity analysis
     # ==================================================================
     def _create_capacity_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        page, lay = self._page()
+        self.lbl_cap_intro = self._intro("capacity")
+        lay.addWidget(self.lbl_cap_intro)
 
-        self.grp_cap_layers = QGroupBox()
-        f_cl = QVBoxLayout(self.grp_cap_layers)
-        f_cl.setContentsMargins(8, 10, 8, 8)
-        f_cl.setSpacing(4)
-
-        self.lbl_cap_from = QLabel()
+        self.grp_cap_layers = SectionCard("1", "capacity")
+        f_cl = self.grp_cap_layers.body
+        self.lbl_cap_from = self._field_label()
         self.cmb_cap_origin = QgsMapLayerComboBox()
         self.cmb_cap_origin.setFilters(layer_filter("PolygonLayer", "PointLayer"))
         self._combo_policy(self.cmb_cap_origin)
-
-        self.lbl_cap_to = QLabel()
+        self.lbl_cap_to = self._field_label()
         self.cmb_cap_dest = QgsMapLayerComboBox()
         self.cmb_cap_dest.setFilters(layer_filter("PolygonLayer", "PointLayer"))
         self.cmb_cap_dest.setAllowEmptyLayer(True)
         self._combo_policy(self.cmb_cap_dest)
-
-        self.lbl_cap_dist = QLabel()
+        self.lbl_cap_dist = self._field_label()
         self.spn_cap_dist = self._spin(50, 10000, 500, 0, " m", 50)
-        row_cd = QHBoxLayout()
-        row_cd.addWidget(self.lbl_cap_dist, 1)
-        row_cd.addWidget(self.spn_cap_dist)
 
-        f_cl.addWidget(self.lbl_cap_from)
-        f_cl.addWidget(self.cmb_cap_origin)
-        f_cl.addWidget(self.lbl_cap_to)
-        f_cl.addWidget(self.cmb_cap_dest)
-        f_cl.addLayout(row_cd)
+        self._labeled(f_cl, self.lbl_cap_from, self.cmb_cap_origin)
+        self._labeled(f_cl, self.lbl_cap_to, self.cmb_cap_dest)
+        self._inline(f_cl, self.lbl_cap_dist, self.spn_cap_dist)
         lay.addWidget(self.grp_cap_layers)
 
-        self.grp_capacity = QGroupBox()
-        c_lay = QVBoxLayout(self.grp_capacity)
-        c_lay.setContentsMargins(8, 10, 8, 8)
-        c_lay.setSpacing(4)
-
-        self.lbl_total_pop = QLabel()
+        self.grp_capacity = SectionCard("2", "capacity")
+        c_lay = self.grp_capacity.body
+        self.lbl_total_pop = self._field_label()
         self.spn_population = self._spin(0, 100000000, 0, 0, "", 1000)
-        c_lay.addWidget(self.lbl_total_pop)
-        c_lay.addWidget(self.spn_population)
+        self._labeled(c_lay, self.lbl_total_pop, self.spn_population)
 
-        self.lbl_mpyy_preset = QLabel()
+        self.lbl_mpyy_preset = self._field_label()
         self.cmb_mpyy_preset = QComboBox()
         self._combo_policy(self.cmb_mpyy_preset)
         for key in mpyy_standards.MPYY_PRESETS.keys():
             self.cmb_mpyy_preset.addItem(key, key)
-        c_lay.addWidget(self.lbl_mpyy_preset)
-        c_lay.addWidget(self.cmb_mpyy_preset)
+        self._labeled(c_lay, self.lbl_mpyy_preset, self.cmb_mpyy_preset)
 
-        self.lbl_ref_baseline = QLabel()
+        self.lbl_ref_baseline = self._field_label()
         c_lay.addWidget(self.lbl_ref_baseline)
         ref_row = QHBoxLayout()
-        ref_row.setSpacing(4)
+        ref_row.setSpacing(6)
         self.spn_ref_area = self._spin(1, 1000000, 500, 0, " m²", 50)
         self.lbl_ref_eq = QLabel("=")
+        self.lbl_ref_eq.setObjectName("cardTitle")
         self.spn_ref_cap = self._spin(1, 1000000, 100, 0, "", 10)
         ref_row.addWidget(self.spn_ref_area, 1)
         ref_row.addWidget(self.lbl_ref_eq)
@@ -765,15 +973,11 @@ class GreenAccessDockWidget(QDockWidget):
         c_lay.addLayout(ref_row)
 
         self.lbl_cap_preview = QLabel()
-        self.lbl_cap_preview.setObjectName("previewBox")
+        self.lbl_cap_preview.setObjectName("preview")
+        self.lbl_cap_preview.setProperty("accent", "capacity")
         self.lbl_cap_preview.setWordWrap(True)
         c_lay.addWidget(self.lbl_cap_preview)
         lay.addWidget(self.grp_capacity)
-
-        self.btn_run_cap = QPushButton()
-        self.btn_run_cap.setObjectName("capRunButton")
-        self.btn_run_cap.clicked.connect(lambda: self._start(mode="capacity_only"))
-        lay.addWidget(self.btn_run_cap)
         lay.addStretch(1)
 
         self.cmb_cap_origin.activated.connect(self._mark_cap_origin_custom)
@@ -783,101 +987,74 @@ class GreenAccessDockWidget(QDockWidget):
         self.spn_population.valueChanged.connect(self._on_total_pop_changed)
         self.spn_ref_area.valueChanged.connect(self._on_manual_baseline_edited)
         self.spn_ref_cap.valueChanged.connect(self._on_manual_baseline_edited)
-        return w
+        return page
 
     # ==================================================================
-    # Page 3: Standalone Outward Travel-Time (5 / 10 / 15 min)
+    # Page 3: Outward travel-time (5 / 10 / 15 min)
     # ==================================================================
     def _create_travel_time_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
-
-        self.lbl_tt_banner = QLabel()
-        self.lbl_tt_banner.setObjectName("ttBanner")
-        self.lbl_tt_banner.setWordWrap(True)
+        page, lay = self._page()
+        self.lbl_tt_banner = self._intro("time")
         lay.addWidget(self.lbl_tt_banner)
 
-        self.grp_tt_layers = QGroupBox()
-        f_tl = QVBoxLayout(self.grp_tt_layers)
-        f_tl.setContentsMargins(8, 10, 8, 8)
-        f_tl.setSpacing(4)
-
-        self.lbl_tt_origin = QLabel()
+        self.grp_tt_layers = SectionCard("1", "time")
+        f_tl = self.grp_tt_layers.body
+        self.lbl_tt_origin = self._field_label()
         self.cmb_tt_origin = QgsMapLayerComboBox()
         self.cmb_tt_origin.setFilters(layer_filter("PolygonLayer", "PointLayer"))
         self._combo_policy(self.cmb_tt_origin)
-
-        self.lbl_tt_dest = QLabel()
+        self.lbl_tt_dest = self._field_label()
         self.cmb_tt_dest = QgsMapLayerComboBox()
         self.cmb_tt_dest.setFilters(layer_filter("PolygonLayer", "PointLayer"))
         self.cmb_tt_dest.setAllowEmptyLayer(True)
         self._combo_policy(self.cmb_tt_dest)
-
-        f_tl.addWidget(self.lbl_tt_origin)
-        f_tl.addWidget(self.cmb_tt_origin)
-        f_tl.addWidget(self.lbl_tt_dest)
-        f_tl.addWidget(self.cmb_tt_dest)
+        self._labeled(f_tl, self.lbl_tt_origin, self.cmb_tt_origin)
+        self._labeled(f_tl, self.lbl_tt_dest, self.cmb_tt_dest)
         lay.addWidget(self.grp_tt_layers)
 
-        self.grp_tt_params = QGroupBox()
-        f_tp = QVBoxLayout(self.grp_tt_params)
-        f_tp.setContentsMargins(8, 10, 8, 8)
-        f_tp.setSpacing(5)
-
-        self.lbl_tt_intervals = QLabel()
+        self.grp_tt_params = SectionCard("2", "time")
+        f_tp = self.grp_tt_params.body
+        self.lbl_tt_intervals = self._field_label()
         self.txt_time_intervals = QLineEdit("5, 10, 15")
-        f_tp.addWidget(self.lbl_tt_intervals)
-        f_tp.addWidget(self.txt_time_intervals)
+        self.txt_time_intervals.setObjectName("textInput")
+        self._labeled(f_tp, self.lbl_tt_intervals, self.txt_time_intervals)
+        f_tp.addLayout(
+            self._chip_grid(
+                (
+                    ("5 · 10 · 15", "5, 10, 15"),
+                    ("3 · 5 · 10", "3, 5, 10"),
+                    ("5 · 10 · 15 · 20", "5, 10, 15, 20"),
+                    ("10 · 20 · 30", "10, 20, 30"),
+                ),
+                self.txt_time_intervals,
+                "time",
+                self._time_chips,
+            )
+        )
 
-        pr_tt = QHBoxLayout()
-        pr_tt.setSpacing(3)
-        for label, text in (
-            ("5·10·15", "5, 10, 15"),
-            ("3·5·10", "3, 5, 10"),
-            ("5·10·15·20", "5, 10, 15, 20"),
-            ("10·20·30", "10, 20, 30"),
-        ):
-            b = QPushButton(label)
-            b.setObjectName("presetButton")
-            b.clicked.connect(lambda _=False, t=text: self.txt_time_intervals.setText(t))
-            pr_tt.addWidget(b)
-        pr_tt.addStretch(1)
-        f_tp.addLayout(pr_tt)
-
-        self.lbl_travel_mode = QLabel()
+        self.lbl_travel_mode = self._field_label()
         self.cmb_travel_mode = QComboBox()
         self._combo_policy(self.cmb_travel_mode)
         for mode_k in ("walk", "bike", "drive", "custom"):
             self.cmb_travel_mode.addItem(mode_k, mode_k)
-        f_tp.addWidget(self.lbl_travel_mode)
-        f_tp.addWidget(self.cmb_travel_mode)
+        self._labeled(f_tp, self.lbl_travel_mode, self.cmb_travel_mode)
 
-        self.lbl_tt_speed = QLabel()
+        self.lbl_tt_speed = self._field_label()
         self.spn_tt_speed = self._spin(1.0, 120.0, 4.8, 1, " km/h", 0.5)
-        row_sp = QHBoxLayout()
-        row_sp.addWidget(self.lbl_tt_speed, 1)
-        row_sp.addWidget(self.spn_tt_speed)
-        f_tp.addLayout(row_sp)
+        self._inline(f_tp, self.lbl_tt_speed, self.spn_tt_speed)
 
         self.lbl_tt_preview = QLabel()
-        self.lbl_tt_preview.setObjectName("previewBox")
+        self.lbl_tt_preview.setObjectName("preview")
+        self.lbl_tt_preview.setProperty("accent", "time")
         self.lbl_tt_preview.setWordWrap(True)
         f_tp.addWidget(self.lbl_tt_preview)
 
-        self.chk_tt_iso = QCheckBox()
+        self.chk_tt_iso = WrapCheckBox()
         self.chk_tt_iso.setChecked(True)
-        self.chk_tt_circ = QCheckBox()
-        self.chk_tt_circ.setChecked(False)
+        self.chk_tt_circ = WrapCheckBox()
         f_tp.addWidget(self.chk_tt_iso)
         f_tp.addWidget(self.chk_tt_circ)
         lay.addWidget(self.grp_tt_params)
-
-        self.btn_run_tt = QPushButton()
-        self.btn_run_tt.setObjectName("ttRunButton")
-        self.btn_run_tt.clicked.connect(lambda: self._start(mode="travel_time"))
-        lay.addWidget(self.btn_run_tt)
         lay.addStretch(1)
 
         self.cmb_tt_origin.activated.connect(self._mark_tt_origin_custom)
@@ -885,39 +1062,30 @@ class GreenAccessDockWidget(QDockWidget):
         self.cmb_travel_mode.currentIndexChanged.connect(self._on_travel_mode_changed)
         self.spn_tt_speed.valueChanged.connect(self._on_tt_speed_edited)
         self.txt_time_intervals.textChanged.connect(self._update_tt_preview)
-        return w
+        return page
 
     # ==================================================================
-    # Page 4: Shared Network Settings & Field Overrides
+    # Page 4: Shared network settings & field overrides
     # ==================================================================
     def _create_settings_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        page, lay = self._page()
+        self.lbl_settings_intro = self._intro("neutral")
+        lay.addWidget(self.lbl_settings_intro)
 
-        self.grp_repair = QGroupBox()
-        f_rep = QVBoxLayout(self.grp_repair)
-        f_rep.setContentsMargins(8, 10, 8, 8)
-        f_rep.setSpacing(4)
+        self.grp_repair = SectionCard("A", "neutral")
+        f_rep = self.grp_repair.body
         self.spn_gap = self._spin(0, 100, 15, 0, " m")
-        self.chk_node = QCheckBox()
+        self.chk_node = WrapCheckBox()
         self.chk_node.setChecked(True)
-        self.chk_disc = QCheckBox()
-        self.chk_disc.setChecked(False)
-        self.lbl_gap = QLabel()
-        row_gap = QHBoxLayout()
-        row_gap.addWidget(self.lbl_gap, 1)
-        row_gap.addWidget(self.spn_gap)
-        f_rep.addLayout(row_gap)
+        self.chk_disc = WrapCheckBox()
+        self.lbl_gap = self._field_label()
+        self._inline(f_rep, self.lbl_gap, self.spn_gap)
         f_rep.addWidget(self.chk_node)
         f_rep.addWidget(self.chk_disc)
         lay.addWidget(self.grp_repair)
 
-        self.grp_entry = QGroupBox()
-        f_ent = QVBoxLayout(self.grp_entry)
-        f_ent.setContentsMargins(8, 10, 8, 8)
-        f_ent.setSpacing(4)
+        self.grp_entry = SectionCard("B", "neutral")
+        f_ent = self.grp_entry.body
         self.cmb_origin = QComboBox()
         self._combo_policy(self.cmb_origin)
         self.cmb_origin.addItem("All facades / boundary", "boundary")
@@ -925,46 +1093,37 @@ class GreenAccessDockWidget(QDockWidget):
         self.spn_snap = self._spin(10, 2000, 200, 0, " m")
         self.spn_area = self._spin(0, 1e7, 0, 0, " m²", 100)
         self.spn_fca_decay = self._spin(0.1, 5.0, 1.5, 2, "", 0.1)
-        self.chk_offset = QCheckBox()
-        self.chk_offset.setChecked(False)
+        self.chk_offset = WrapCheckBox()
 
-        self.lbl_entry_mode = QLabel()
-        self.lbl_snap = QLabel()
-        self.lbl_area = QLabel()
-        self.lbl_fca_decay = QLabel()
-
-        f_ent.addWidget(self.lbl_entry_mode)
-        f_ent.addWidget(self.cmb_origin)
+        self.lbl_entry_mode = self._field_label()
+        self.lbl_snap = self._field_label()
+        self.lbl_area = self._field_label()
+        self.lbl_fca_decay = self._field_label()
+        self._labeled(f_ent, self.lbl_entry_mode, self.cmb_origin)
         for lbl, spn in (
             (self.lbl_snap, self.spn_snap),
             (self.lbl_area, self.spn_area),
             (self.lbl_fca_decay, self.spn_fca_decay),
         ):
-            r = QHBoxLayout()
-            r.addWidget(lbl, 1)
-            r.addWidget(spn)
-            f_ent.addLayout(r)
+            self._inline(f_ent, lbl, spn)
         f_ent.addWidget(self.chk_offset)
         lay.addWidget(self.grp_entry)
 
-        self.grp_attrs = QGroupBox()
-        f_att = QVBoxLayout(self.grp_attrs)
-        f_att.setContentsMargins(8, 10, 8, 8)
-        f_att.setSpacing(4)
-
-        self.lbl_weight = QLabel()
+        self.grp_attrs = SectionCard("C", "neutral")
+        f_att = self.grp_attrs.body
+        self.lbl_weight = self._field_label()
         self.cmb_weight = QgsFieldComboBox()
         self.cmb_weight.setAllowEmptyFieldName(True)
         self.cmb_buildings.layerChanged.connect(self.cmb_weight.setLayer)
         self.cmb_weight.setLayer(self.cmb_buildings.currentLayer())
 
-        self.lbl_cap_field = QLabel()
+        self.lbl_cap_field = self._field_label()
         self.cmb_cap_field = QgsFieldComboBox()
         self.cmb_cap_field.setAllowEmptyFieldName(True)
         self.cmb_parks.layerChanged.connect(self.cmb_cap_field.setLayer)
         self.cmb_cap_field.setLayer(self.cmb_parks.currentLayer())
 
-        self.lbl_name_field = QLabel()
+        self.lbl_name_field = self._field_label()
         self.cmb_name_field = QgsFieldComboBox()
         self.cmb_name_field.setAllowEmptyFieldName(True)
         self.cmb_parks.layerChanged.connect(self.cmb_name_field.setLayer)
@@ -976,37 +1135,25 @@ class GreenAccessDockWidget(QDockWidget):
             (self.lbl_name_field, self.cmb_name_field),
         ):
             self._combo_policy(wdg)
-            f_att.addWidget(lbl)
-            f_att.addWidget(wdg)
+            self._labeled(f_att, lbl, wdg)
         lay.addWidget(self.grp_attrs)
 
-        self.grp_outputs = QGroupBox()
-        f_out = QVBoxLayout(self.grp_outputs)
-        f_out.setContentsMargins(8, 10, 8, 8)
-        f_out.setSpacing(4)
+        self.grp_outputs = SectionCard("D", "neutral")
+        f_out = self.grp_outputs.body
         self.spn_buf = self._spin(1, 500, 28, 0, " m")
         self.spn_speed = self._spin(1.0, 60.0, 4.8, 1, " km/h", 0.5)
-        self.chk_debug = QCheckBox()
-        self.chk_debug.setChecked(False)
-
-        self.lbl_buf = QLabel()
-        self.lbl_speed = QLabel()
-        row_buf = QHBoxLayout()
-        row_buf.addWidget(self.lbl_buf, 1)
-        row_buf.addWidget(self.spn_buf)
-        f_out.addLayout(row_buf)
-        row_spd = QHBoxLayout()
-        row_spd.addWidget(self.lbl_speed, 1)
-        row_spd.addWidget(self.spn_speed)
-        f_out.addLayout(row_spd)
+        self.chk_debug = WrapCheckBox()
+        self.lbl_buf = self._field_label()
+        self.lbl_speed = self._field_label()
+        self._inline(f_out, self.lbl_buf, self.spn_buf)
+        self._inline(f_out, self.lbl_speed, self.spn_speed)
         f_out.addWidget(self.chk_debug)
         lay.addWidget(self.grp_outputs)
-
         lay.addStretch(1)
-        return w
+        return page
 
     # ==================================================================
-    # Layer Syncing & Interactive Live Previews
+    # Layer syncing & live previews
     # ==================================================================
     def _mark_cap_origin_custom(self) -> None:
         self._cap_origin_custom = True
@@ -1047,6 +1194,23 @@ class GreenAccessDockWidget(QDockWidget):
     def _on_route_to_changed(self, _layer: Any) -> None:
         self._sync_subpage_layers_from_route()
         self._update_capacity_preview()
+
+    def _update_roads_info(self, *_args: Any) -> None:
+        lyr = self.cmb_roads.currentLayer()
+        if lyr is None or not lyr.isValid():
+            state, text = "empty", self._tr("roads_info_empty")
+        else:
+            crs = lyr.crs()
+            auth = crs.authid() if crs.isValid() else "?"
+            n = report.fmt_num(int(lyr.featureCount()), 0, lang=self._current_lang)
+            if auth.upper() == "EPSG:5253":
+                state, text = "ok", "● " + self._tr("roads_info", n, auth)
+            else:
+                state, text = "warn", "▲ " + self._tr("roads_info_warn", n, auth)
+        self.lbl_roads_info.setText(text)
+        if self.lbl_roads_info.property("state") != state:
+            self.lbl_roads_info.setProperty("state", state)
+            _repolish(self.lbl_roads_info)
 
     def _sync_preset_baseline(self) -> None:
         preset_key = self.cmb_mpyy_preset.currentData() or "custom"
@@ -1145,40 +1309,61 @@ class GreenAccessDockWidget(QDockWidget):
             self._current_lang, "min"
         )
         parts = [
-            f"{report.fmt_m(m)} {unit_min} = {report.fmt_num(round(d), 0, lang=self._current_lang)} m"
+            f"{report.fmt_m(m)} {unit_min} → {report.fmt_num(round(d), 0, lang=self._current_lang)} m"
             for m, d in zip(mins, dists)
         ]
-        self.lbl_tt_preview.setText("⏱ " + "  |  ".join(parts))
+        self.lbl_tt_preview.setText("⏱  " + "   ·   ".join(parts))
+
+    # ==================================================================
+    # Context-aware run button
+    # ==================================================================
+    def _active_analysis_tab(self) -> int:
+        idx = self.tabs.currentIndex()
+        return idx if idx in TAB_MODES else self._last_analysis_tab
+
+    def _on_tab_changed(self, idx: int) -> None:
+        if idx in TAB_MODES:
+            self._last_analysis_tab = idx
+        self._update_bottom_run_text()
 
     def _update_bottom_run_text(self) -> None:
         is_running = bool(self.btn_run.property("running"))
         if is_running:
-            self.btn_run.setText(self._tr("btn_cancel"))
+            self.btn_run.setText(f"■  {self._tr('btn_cancel')}")
             return
-        idx = self.tabs.currentIndex()
-        if idx == 1:
-            self.btn_run.setText(f"🏛️ {self._tr('btn_run_cap')}")
-        elif idx == 2:
-            self.btn_run.setText(f"⏱️ {self._tr('btn_run_tt')}")
-        else:
-            self.btn_run.setText(f"▶ {self._tr('btn_run_route')}")
+        tab = self._active_analysis_tab()
+        label = {
+            TAB_ROUTE: f"▶  {self._tr('btn_run_route')}",
+            TAB_CAPACITY: f"▶  {self._tr('btn_run_cap')}",
+            TAB_TIME: f"▶  {self._tr('btn_run_tt')}",
+        }[tab]
+        self.btn_run.setText(label)
+        self.btn_run.setToolTip(label.replace("▶  ", ""))
+        accent = TAB_ACCENTS[tab]
+        if self.btn_run.property("accent") != accent:
+            self.btn_run.setProperty("accent", accent)
+            _repolish(self.btn_run)
 
     # ==================================================================
-    # Multilingual & Translation Updates
+    # Multilingual updates
     # ==================================================================
     def _on_language_changed(self, index: int) -> None:
         self._current_lang = self.cmb_lang.itemData(index)
         self._apply_translations()
-        if self._task is not None and self._task.result_data is not None:
-            html = report.build_report_html(
-                self._task.result_data,
+        self._refresh_report()
+
+    def _refresh_report(self) -> None:
+        if self._last_result is not None:
+            self._report_html = report.build_report_html(
+                self._last_result,
                 self._params or {},
-                self._task.elapsed,
+                self._last_elapsed,
                 self._crs_note,
                 lang=self._current_lang,
             )
-            self.txt_report.setHtml(html)
-        elif not self.txt_report.toPlainText().strip() or "Henüz" in self.txt_report.toPlainText() or "No analysis" in self.txt_report.toPlainText():
+            self.txt_report.setHtml(self._report_html)
+        else:
+            self._report_html = ""
             self.txt_report.setHtml(self._tr("no_report_yet"))
 
     def _apply_translations(self) -> None:
@@ -1186,20 +1371,21 @@ class GreenAccessDockWidget(QDockWidget):
         self.setWindowTitle(_t("plugin_title"))
         self.lbl_app_title.setText(_t("plugin_title"))
         self.lbl_app_subtitle.setText(_t("plugin_subtitle"))
-        self.lbl_roads.setText(_t("roads_layer"))
+        self.lbl_roads.setText(_t("roads_layer").rstrip(":： "))
+        self._update_roads_info()
 
-        self.btn_dock_l.setText(_t("btn_dock_left"))
-        self.btn_dock_f.setText(_t("btn_dock_float"))
-        self.btn_dock_r.setText(_t("btn_dock_right"))
+        self.btn_dock_l.setToolTip(_t("btn_dock_left"))
+        self.btn_dock_f.setToolTip(_t("btn_dock_float"))
+        self.btn_dock_r.setToolTip(_t("btn_dock_right"))
 
-        # 4 Tabs
-        self.tabs.setTabText(0, f"🗺️ {_t('tab_route')}")
-        self.tabs.setTabText(1, f"🏛️ {_t('tab_capacity')}")
-        self.tabs.setTabText(2, f"⏱️ {_t('tab_time')}")
-        self.tabs.setTabText(3, f"⚙️ {_t('tab_advanced')}")
+        self.tabs.setTabText(TAB_ROUTE, _t("tab_route"))
+        self.tabs.setTabText(TAB_CAPACITY, _t("tab_capacity"))
+        self.tabs.setTabText(TAB_TIME, _t("tab_time"))
+        self.tabs.setTabText(TAB_SETTINGS, _t("tab_advanced"))
 
-        # Page 1: Route Access (From -> To)
-        self.grp_layers.setTitle(f"🧭 {_t('layers_group')}")
+        # Page 1: Route
+        self.lbl_route_intro.setText(_t("intro_route"))
+        self.grp_layers.setTitle(_t("layers_group"))
         self.lbl_parks.setText(_t("parks_layer"))
         self.lbl_buildings.setText(_t("buildings_layer"))
         self.lbl_bldg_mode.setText(_t("bldg_mode_label"))
@@ -1209,18 +1395,18 @@ class GreenAccessDockWidget(QDockWidget):
         self.cmb_bldg_mode.addItem(_t("bldg_mode_centroid"), "centroid")
         self.cmb_bldg_mode.setCurrentIndex(max(0, self.cmb_bldg_mode.findData(cur_bmode)))
         self.chk_selected.setText(_t("use_selected"))
-        self.grp_thresholds.setTitle(f"🚶 {_t('thresholds_group')}")
+        self.grp_thresholds.setTitle(_t("thresholds_group"))
         self.lbl_thresholds_hint.setText(_t("thresholds_tip"))
         self.chk_poly.setText(_t("generate_polygons"))
         self.chk_circ.setText(_t("generate_circles"))
-        self.btn_run_route.setText(f"▶ {_t('btn_run_route')}")
 
-        # Page 2: Standalone Capacity
-        self.grp_cap_layers.setTitle(f"🧭 {_t('cap_layers_group')}")
+        # Page 2: Capacity
+        self.lbl_cap_intro.setText(_t("intro_capacity"))
+        self.grp_cap_layers.setTitle(_t("cap_layers_group"))
         self.lbl_cap_from.setText(_t("cap_from_label"))
         self.lbl_cap_to.setText(_t("cap_to_label"))
         self.lbl_cap_dist.setText(_t("cap_dist_label"))
-        self.grp_capacity.setTitle(f"🏛️ {_t('capacity_group')}")
+        self.grp_capacity.setTitle(_t("capacity_group"))
         self.lbl_total_pop.setText(_t("total_pop_label"))
         self.spn_population.setToolTip(_t("total_pop_tip"))
         self.spn_population.setSpecialValueText(_t("pop_auto_off"))
@@ -1236,14 +1422,13 @@ class GreenAccessDockWidget(QDockWidget):
         self.lbl_ref_baseline.setText(_t("ref_baseline_label"))
         self.spn_ref_cap.setSuffix(_t("unit_persons"))
         self._update_capacity_preview()
-        self.btn_run_cap.setText(f"🏛️ {_t('btn_run_cap')}")
 
-        # Page 3: Standalone Travel-Time
+        # Page 3: Travel-time
         self.lbl_tt_banner.setText(_t("tt_outward_banner"))
-        self.grp_tt_layers.setTitle(f"🧭 {_t('tt_layers_group')}")
+        self.grp_tt_layers.setTitle(_t("tt_layers_group"))
         self.lbl_tt_origin.setText(_t("tt_origin_label"))
         self.lbl_tt_dest.setText(_t("tt_dest_label"))
-        self.grp_tt_params.setTitle(f"⏱️ {_t('tt_params_group')}")
+        self.grp_tt_params.setTitle(_t("tt_params_group"))
         self.lbl_tt_intervals.setText(_t("tt_intervals_label"))
         self.lbl_travel_mode.setText(_t("tt_mode_label"))
         cur_tm = self.cmb_travel_mode.currentData() or "walk"
@@ -1256,11 +1441,11 @@ class GreenAccessDockWidget(QDockWidget):
         self.lbl_tt_speed.setText(_t("tt_speed_label"))
         self.chk_tt_iso.setText(_t("tt_generate_iso"))
         self.chk_tt_circ.setText(_t("generate_circles"))
-        self.btn_run_tt.setText(f"⏱️ {_t('btn_run_tt')}")
         self._update_tt_preview()
 
         # Page 4: Settings
-        self.grp_repair.setTitle(f"🔧 {_t('network_repair_group')}")
+        self.lbl_settings_intro.setText(_t("intro_settings"))
+        self.grp_repair.setTitle(_t("network_repair_group"))
         self.lbl_gap.setText(_t("gap_tolerance"))
         self.spn_gap.setToolTip(_t("gap_tolerance_tip"))
         self.chk_disc.setText(_t("only_disconnected"))
@@ -1268,7 +1453,7 @@ class GreenAccessDockWidget(QDockWidget):
         self.chk_node.setText(_t("node_crossings"))
         self.chk_node.setToolTip(_t("node_crossings_tip"))
 
-        self.grp_entry.setTitle(f"🎯 {_t('park_entry_group')}")
+        self.grp_entry.setTitle(_t("park_entry_group"))
         self.lbl_entry_mode.setText(_t("entry_mode"))
         cur_origin = self.cmb_origin.currentData() or "boundary"
         self.cmb_origin.clear()
@@ -1283,7 +1468,7 @@ class GreenAccessDockWidget(QDockWidget):
         self.spn_fca_decay.setToolTip(_t("fca_decay_tip"))
         self.chk_offset.setText(_t("include_snap_offset"))
 
-        self.grp_attrs.setTitle(f"🏷️ {_t('attrs_group')}")
+        self.grp_attrs.setTitle(_t("attrs_group"))
         self.lbl_weight.setText(_t("weight_field"))
         self.cmb_weight.setToolTip(_t("weight_field_tip"))
         self.lbl_cap_field.setText(_t("cap_field_label"))
@@ -1291,27 +1476,28 @@ class GreenAccessDockWidget(QDockWidget):
         self.lbl_name_field.setText(_t("name_field_label"))
         self.cmb_name_field.setToolTip(_t("name_field_tip"))
 
-        self.grp_outputs.setTitle(f"📐 {_t('outputs_group')}")
+        self.grp_outputs.setTitle(_t("outputs_group"))
         self.lbl_buf.setText(_t("polygon_buffer"))
         self.spn_buf.setToolTip(_t("polygon_buffer_tip"))
         self.lbl_speed.setText(_t("walking_speed"))
         self.chk_debug.setText(_t("add_debug"))
 
-        # Sticky Footer & Report Dialog
-        self.btn_about.setText(f"ℹ️ {_t('btn_about')}")
-        self.btn_report.setText(f"📑 {_t('btn_open_report')}")
-        self.btn_save_report.setText(f"💾 {_t('btn_save_report')}")
+        # Footer & report dialog
+        self.btn_about.setText("ⓘ")
+        self.btn_about.setToolTip(_t("btn_about"))
+        self.btn_report.setText(f"📑  {_t('btn_open_report')}")
+        self.btn_save_report.setText(f"💾  {_t('btn_save_report')}")
         if self._report_dlg is not None:
             self._report_dlg.setWindowTitle(_t("report_dialog_title"))
 
         self._update_bottom_run_text()
         if not bool(self.btn_run.property("running")):
-            self.lbl_status.setText(f"🟠 {_t('status_ready')}")
-        if not self.txt_report.toPlainText().strip() or "Henüz" in self.txt_report.toPlainText():
+            self.lbl_status.setText(f"● {_t('status_ready')}")
+        if self._last_result is None:
             self.txt_report.setHtml(_t("no_report_yet"))
 
     # ==================================================================
-    # Layer Auto-Detection & QSettings
+    # Layer auto-detection & QSettings
     # ==================================================================
     def _guess_layers(self) -> None:
         hints = (
@@ -1339,10 +1525,13 @@ class GreenAccessDockWidget(QDockWidget):
         saved_lang = str(g("language", s.value("UrbanAccessibilityAnalysis_v60/language", "en")))
         idx = self.cmb_lang.findData(saved_lang)
         if idx >= 0:
+            self.cmb_lang.blockSignals(True)
             self.cmb_lang.setCurrentIndex(idx)
+            self.cmb_lang.blockSignals(False)
             self._current_lang = saved_lang
 
         self.txt_distances.setText(str(g("distances", "500, 750, 1000")))
+        self._sync_chips(self._dist_chips, self.txt_distances.text())
         self.chk_poly.setChecked(str(g("poly", "false")).lower() == "true")
         self.chk_circ.setChecked(str(g("circ", "false")).lower() == "true")
         self.chk_selected.setChecked(str(g("selected", "false")).lower() == "true")
@@ -1367,13 +1556,10 @@ class GreenAccessDockWidget(QDockWidget):
         self.chk_disc.setChecked(str(g("only_disc", "false")).lower() == "true")
         self.chk_node.setChecked(str(g("node", "true")).lower() == "true")
 
-        origin_val = str(g("origin", "boundary"))
-        o_idx = self.cmb_origin.findData(origin_val)
+        o_idx = self.cmb_origin.findData(str(g("origin", "boundary")))
         if o_idx >= 0:
             self.cmb_origin.setCurrentIndex(o_idx)
-
-        bmode_val = str(g("bldg_mode", "facade"))
-        b_idx = self.cmb_bldg_mode.findData(bmode_val)
+        b_idx = self.cmb_bldg_mode.findData(str(g("bldg_mode", "facade")))
         if b_idx >= 0:
             self.cmb_bldg_mode.setCurrentIndex(b_idx)
 
@@ -1386,8 +1572,8 @@ class GreenAccessDockWidget(QDockWidget):
         self.spn_speed.setValue(float(g("speed", 4.8)))
 
         self.txt_time_intervals.setText(str(g("tt_intervals", "5, 10, 15")))
-        tm_val = str(g("tt_mode", "walk"))
-        tm_idx = self.cmb_travel_mode.findData(tm_val)
+        self._sync_chips(self._time_chips, self.txt_time_intervals.text())
+        tm_idx = self.cmb_travel_mode.findData(str(g("tt_mode", "walk")))
         if tm_idx >= 0:
             self.cmb_travel_mode.blockSignals(True)
             self.cmb_travel_mode.setCurrentIndex(tm_idx)
@@ -1437,11 +1623,7 @@ class GreenAccessDockWidget(QDockWidget):
         QMessageBox.warning(self, self._tr("plugin_title"), text)
 
     def _on_about_clicked(self) -> None:
-        QMessageBox.information(
-            self,
-            self._tr("about_title"),
-            self._tr("about_body", PLUGIN_VERSION),
-        )
+        QMessageBox.information(self, self._tr("about_title"), self._tr("about_body", PLUGIN_VERSION))
 
     def _save_report(self) -> None:
         path, _flt = QFileDialog.getSaveFileName(
@@ -1457,45 +1639,38 @@ class GreenAccessDockWidget(QDockWidget):
                 if path.lower().endswith(".txt"):
                     fh.write(self.txt_report.toPlainText())
                 else:
+                    # Write the original report fragment (not Qt's re-serialised rich text)
+                    body = self._report_html or self._tr("no_report_yet")
                     fh.write(
-                        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-                        "<title>Accessibility Analysis Report</title></head><body>"
-                        f"{self.txt_report.toHtml()}</body></html>"
+                        "<!DOCTYPE html>\n<html><head><meta charset='utf-8'>"
+                        f"<title>{self._tr('report_dialog_title')}</title></head>"
+                        "<body style='font-family:Segoe UI,Arial,sans-serif;max-width:960px;margin:24px auto'>"
+                        f"{body}</body></html>\n"
                     )
         except OSError as exc:
             self._warn(f"Failed to save report:\n{exc}")
 
     def _set_running(self, running: bool) -> None:
         self.btn_run.setProperty("running", running)
-        self.btn_run.style().unpolish(self.btn_run)
-        self.btn_run.style().polish(self.btn_run)
+        _repolish(self.btn_run)
         self._update_bottom_run_text()
         self.tabs.setEnabled(not running)
         self.road_bar.setEnabled(not running)
         self.cmb_lang.setEnabled(not running)
-        self.btn_run_route.setEnabled(not running)
-        self.btn_run_cap.setEnabled(not running)
-        self.btn_run_tt.setEnabled(not running)
 
     def cancel_running(self) -> None:
         if self._task is not None:
             self._task.cancel()
 
     # ==================================================================
-    # Isolated Execution Per Page (route_access / capacity_only / travel_time)
+    # Isolated execution per page (route_access / capacity_only / travel_time)
     # ==================================================================
     def _on_run_clicked(self) -> None:
         if self._task is not None:
             self.lbl_status.setText(f"⏳ {self._tr('status_cancelling')}")
             self._task.cancel()
             return
-        idx = self.tabs.currentIndex()
-        if idx == 1:
-            self._start(mode="capacity_only")
-        elif idx == 2:
-            self._start(mode="travel_time")
-        else:
-            self._start(mode="route_access")
+        self._start(mode=TAB_MODES[self._active_analysis_tab()])
 
     def _start(self, mode: str = "route_access") -> None:
         if self._task is not None:
@@ -1558,13 +1733,11 @@ class GreenAccessDockWidget(QDockWidget):
                 "name_field": name_field,
             }
 
-        cap_field = self.cmb_cap_field.currentField() if g_layer == self.cmb_parks.currentLayer() else ""
-        name_field = self.cmb_name_field.currentField() if g_layer == self.cmb_parks.currentLayer() else ""
-        weight_field = (
-            self.cmb_weight.currentField()
-            if (b_layer is not None and b_layer == self.cmb_buildings.currentLayer())
-            else ""
-        )
+        # Field overrides apply to any page whose layer actually carries that field
+        # (previously they were silently dropped when a page used a different layer).
+        cap_field = _field_on(g_layer, self.cmb_cap_field.currentField())
+        name_field = _field_on(g_layer, self.cmb_name_field.currentField())
+        weight_field = _field_on(b_layer, self.cmb_weight.currentField())
 
         inputs = {
             "roads": make_input(r_layer),
@@ -1642,14 +1815,9 @@ class GreenAccessDockWidget(QDockWidget):
                     group_title,
                     lang=self._current_lang,
                 )
-                html = report.build_report_html(
-                    task.result_data,
-                    self._params or {},
-                    task.elapsed,
-                    self._crs_note,
-                    lang=self._current_lang,
-                )
-                self.txt_report.setHtml(html)
+                self._last_result = task.result_data
+                self._last_elapsed = task.elapsed
+                self._refresh_report()
                 self.progress.setValue(100)
                 self.lbl_status.setText(f"✅ {self._tr('status_completed', task.elapsed)}")
                 if self.iface:

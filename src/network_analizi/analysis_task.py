@@ -6,10 +6,9 @@ CRS Standard: EPSG:5253 (TUREF / TM30)
 """
 from __future__ import annotations
 
-import math
 import time
 import traceback
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.core import (

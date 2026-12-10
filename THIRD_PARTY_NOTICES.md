@@ -1,6 +1,6 @@
 # Third-Party Notices & Clean-Room Architectural Attributions
 
-**Accessibility Analysis (`yesil_alan_erisimi`) v6.0.0** is an independent, clean-room implementation written for QGIS 3 & QGIS 4 (Qt5 & Qt6) under GPL-2.0-or-later. No external plugin source code was copied into this repository.
+**Accessibility Analysis (`network_analizi`) v6.0.0** is an independent, clean-room implementation written for QGIS 3 & QGIS 4 (Qt5 & Qt6) under GPL-2.0-or-later. No external plugin source code was copied into this repository.
 
 ## Methodological & Regulatory References
 

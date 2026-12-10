@@ -43,6 +43,14 @@ def layer_filter(*names):
     result = flags[0]
     for f in flags[1:]:
         result = result | f
+    # Combining enum members yields a plain int on PyQt5; wrap it back into the
+    # flags type so the non-deprecated setFilters(Qgis.LayerFilters) overload is used.
+    flags_type = getattr(Qgis, "LayerFilters", None)
+    if flags_type is not None and holder is not None:
+        try:
+            return flags_type(result)
+        except Exception:
+            pass
     return result
 
 
@@ -74,6 +82,13 @@ def align_center():
         return Qt.AlignmentFlag.AlignCenter
     except AttributeError:
         return Qt.AlignCenter
+
+
+def align_top():
+    try:
+        return Qt.AlignmentFlag.AlignTop
+    except AttributeError:
+        return Qt.AlignTop
 
 
 def align_right():

@@ -121,15 +121,15 @@ Every academic reference cited in the plugin and HTML audit report is verified v
 
 ### Install in QGIS
 1. Download the latest release ZIP from [`releases/`](releases/) or install via **QGIS > Plugins > Manage and Install Plugins > Install from ZIP**.
-2. Or copy `src/yesil_alan_erisimi` directly to:
-   - **Windows:** `%APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\yesil_alan_erisimi`
-   - **Linux:** `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/yesil_alan_erisimi`
-   - **macOS:** `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/yesil_alan_erisimi`
+2. Or copy `src/network_analizi` directly to:
+   - **Windows:** `%APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\network_analizi`
+   - **Linux:** `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/network_analizi`
+   - **macOS:** `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/network_analizi`
 3. Enable **Accessibility Analysis** in the QGIS Plugin Manager.
 
 ### Run Automated Test Suite (Headless PyQGIS & Qt5/Qt6 Audit)
 ```powershell
-& "C:\Program Files\QGIS 3.44.14\bin\python-qgis-ltr.bat" -m unittest discover -s src/yesil_alan_erisimi/tests -v
+& "C:\Program Files\QGIS 3.44.14\bin\python-qgis-ltr.bat" -m unittest discover -s src/network_analizi/tests -v
 ```
 
 ---

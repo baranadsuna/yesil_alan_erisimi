@@ -233,7 +233,7 @@ class TestSmoke(unittest.TestCase):
         self.assertAlmostEqual(dlg.spn_tt_speed.value(), 15.0, places=1)
         dlg.close()
 
-        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.1.0
+        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.2.0
         import configparser
         cp = configparser.ConfigParser()
         meta_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "metadata.txt")
@@ -242,7 +242,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.1.0")
+        self.assertEqual(cp.get("general", "version"), "6.2.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

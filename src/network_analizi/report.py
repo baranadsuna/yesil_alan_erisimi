@@ -9,7 +9,7 @@ Generates responsive, academic-grade HTML audit reports in 5 languages
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from . import i18n
 
@@ -301,7 +301,7 @@ def build_report_html(
     # 5. Pedshed Walkability Efficiency Ratio (Route & Travel-Time modes when computed)
     pedshed_stats = st.get("pedshed", {}) if not is_cap_only else {}
     if pedshed_stats:
-        h.append(f"<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🌐 Pedshed Walkability Efficiency Ratio</h3>")
+        h.append("<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🌐 Pedshed Walkability Efficiency Ratio</h3>")
         h.append("<table cellspacing='0' style='width:100%;border-collapse:collapse;margin-top:4px'>")
         h.append(
             f"<tr><th {th_left}>{_t('col_threshold')}</th><th {th_style}>{_t('col_net_area')}</th>"

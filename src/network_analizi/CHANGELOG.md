@@ -1,5 +1,22 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
+## [6.2.0] - 2026-12-10
+
+### Changed
+- **Redesigned dock UI**: dark header card, shared road-network card with live feature count and EPSG:5253 check, underline tab navigation, white section cards with numbered step badges, per-page intro notes, preset chips that highlight the active preset, custom checkboxes / dropdowns / spin boxes, and a sticky footer with a slim progress bar.
+- **One context-aware run button**: the footer button follows the active page (blue Route, amber Capacity, green Time); on the Settings page it runs the last analysis page you used. The duplicate per-page run buttons were removed.
+- Each page now scrolls on its own, so the tab bar and the run button stay visible.
+- Long checkbox captions wrap instead of pushing the narrow dock wider than its panel.
+- Plugin source folder renamed from `yesil_alan_erisimi` to `network_analizi`.
+
+### Fixed
+- Field overrides (population weight, capacity, name) were silently ignored when the Capacity or Time page used a layer other than the Route page's; they now apply to any layer that has the field.
+- Saving the report as HTML wrote a full HTML document nested inside another one; it now saves the original report once, with a UTF-8 header.
+- The toolbar button was not checkable, so it never showed whether the panel was open; it now stays in sync with the panel (toolbar, close button, View > Panels).
+- `QgsMapLayerComboBox.setFilters()` deprecation warnings on QGIS 3.34+ (layer filters are now passed as `Qgis.LayerFilters`).
+- Missing `Optional` import in `analysis_task.py`; unused imports removed.
+- Language switching no longer relies on matching hard-coded report text to decide whether to refresh the report.
+
 ## [5.1.0] - 2026-11-12
 
 ### Added
