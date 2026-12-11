@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Dockable 4-page studio GUI for Network Accessibility Analysis v6.2.0.
+Dockable 4-page studio GUI for Network Accessibility Analysis v6.4.0.
 Author / Developer: Baran Adsuna (https://github.com/baranadsuna)
 CRS Standard: EPSG:5253 (TUREF / TM30)
 Dual Compatible: QGIS 3.22+ and QGIS 4.x (Qt5 & Qt6)
@@ -53,7 +53,7 @@ from .analysis_task import AnalysisTask, choose_calc_crs, log
 from .compat import align_center, align_right, align_top, dock_left, dock_left_right, dock_none, dock_right, layer_filter
 from .outputs import build_layers
 
-PLUGIN_VERSION = "6.2.0"
+PLUGIN_VERSION = "6.4.0"
 SETTINGS_PREFIX = "UrbanAccessibilityAnalysis_v61/"
 MAX_THRESHOLDS = 10
 SNAP_EDGE_MARGIN_PX = 18  # Only snap when dragged within 18px of the outer left/right edge
@@ -1092,7 +1092,7 @@ class GreenAccessDockWidget(QDockWidget):
         self.cmb_origin.addItem("Centroid", "centroid")
         self.spn_snap = self._spin(10, 2000, 200, 0, " m")
         self.spn_area = self._spin(0, 1e7, 0, 0, " m²", 100)
-        self.spn_fca_decay = self._spin(0.1, 5.0, 1.5, 2, "", 0.1)
+        self.spn_fca_decay = self._spin(0.0, 5.0, 1.0, 2, "", 0.1)
         self.chk_offset = WrapCheckBox()
 
         self.lbl_entry_mode = self._field_label()
@@ -1565,8 +1565,8 @@ class GreenAccessDockWidget(QDockWidget):
 
         self.spn_snap.setValue(float(g("snap", 200)))
         self.spn_area.setValue(float(g("min_area", 0)))
-        self.spn_fca_decay.setValue(float(g("fca_decay", 1.5)))
-        self.chk_offset.setChecked(str(g("offset", "false")).lower() == "true")
+        self.spn_fca_decay.setValue(float(g("fca_decay", 1.0)))
+        self.chk_offset.setChecked(str(g("offset", "true")).lower() == "true")
         self.spn_buf.setValue(float(g("buf", 28)))
         self.chk_debug.setChecked(str(g("debug", "false")).lower() == "true")
         self.spn_speed.setValue(float(g("speed", 4.8)))

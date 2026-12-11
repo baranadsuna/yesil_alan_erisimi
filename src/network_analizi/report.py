@@ -174,6 +174,19 @@ def build_report_html(
                 f"<span style='color:#dc2626;font-weight:700'>Overcapacity: {over_n}</span> | "
                 f"<span style='color:#64748b'>Unused: {unused_n}</span></li>"
             )
+            beta_v = float(st.get("fca_decay", 1.0) or 0.0)
+            d0_v = fmt_m(max(st.get("per_threshold", {}).keys() or [0.0]))
+            if st.get("fca_method") == "nearest_only":
+                h.append(
+                    "<li style='color:#b45309'><b>E2SFCA approximation:</b> more than 250 facilities, so each "
+                    "facility's catchment demand counts only the destinations for which it is the nearest facility.</li>"
+                )
+            elif st.get("fca_method") == "e2sfca":
+                h.append(
+                    f"<li><b>E2SFCA:</b> Gaussian decay w(d) = exp(&minus;&beta;(d/d<sub>0</sub>)<sup>2</sup>), "
+                    f"&beta; = {fmt_num(beta_v, 2, lang=lang)}, d<sub>0</sub> = {d0_v} m"
+                    f"{' (classic 2SFCA)' if beta_v == 0.0 else ''}.</li>"
+                )
         h.append("</ul></div>")
 
     # 1. Road Network Summary
@@ -285,8 +298,13 @@ def build_report_html(
                     f"<td {td_style}>{fmt_num(sup_r, 3, lang=lang)}</td>"
                 )
             else:
-                status_text = _t("status_well_connected") if bld_count > 0 else _t("status_isolated")
-                status_color = "#15803d" if bld_count > 0 else "#b91c1c"
+                ped = (st.get("fac_pedshed") or {}).get(pid)
+                if ped is None:
+                    status_text, status_color = "—", "#64748b"
+                else:
+                    ok_ped = ped >= 40.0
+                    status_text = f"{_t('status_well_connected' if ok_ped else 'status_isolated')} (%{fmt_num(ped, 1, lang=lang)})"
+                    status_color = "#15803d" if ok_ped else "#b91c1c"
                 cap_cols = ""
 
             h.append(
@@ -324,7 +342,7 @@ def build_report_html(
                 f"<td {td_style} style='color:{status_color};font-weight:600'>{_t(status_key)}</td></tr>"
             )
         h.append("</table>")
-        h.append("<p style='margin-top:4px;color:#64748b;font-size:11px'><i>* Pedshed Ratio = (Network Catchment Area / Benchmark Circle Area) × 100%. Values &lt; 40% indicate street severance or isolation (Leslie et al., 2007).</i></p>")
+        h.append("<p style='margin-top:4px;color:#64748b;font-size:11px'><i>* Pedshed Ratio = (Network Catchment Area / Benchmark Circle Area) × 100%. Values &lt; 40% indicate street severance or isolation (Leslie et al., 2007). Rows above are the combined catchment of all facilities; each facility's own ratio (at the largest distance) is shown in its status and in the <code>Pedshed_Pct</code> field.</i></p>")
 
     # 6. Academic Methodology & Verified DOIs
     h.append(f"<h3 style='margin-top:20px;margin-bottom:6px;color:#0f172a;font-size:14px'>📚 {_t('report_references')}</h3>")

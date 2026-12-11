@@ -1,44 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#431407"/>
-      <stop offset="50%" stop-color="#9a3412"/>
-      <stop offset="100%" stop-color="#ea580c"/>
-    </linearGradient>
-    <radialGradient id="isoGlow" cx="50%" cy="48%" r="44%">
-      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.45"/>
-      <stop offset="60%" stop-color="#fb923c" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#ea580c" stop-opacity="0.0"/>
-    </radialGradient>
-  </defs>
-  <!-- Squircle Background -->
-  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bgGrad)" stroke="#fdba74" stroke-width="5"/>
-  <!-- Isochrone Glow & Rings -->
-  <circle cx="128" cy="122" r="92" fill="url(#isoGlow)"/>
-  <circle cx="128" cy="122" r="82" fill="none" stroke="#fed7aa" stroke-width="2.5" stroke-dasharray="7 6" opacity="0.65"/>
-  <circle cx="128" cy="122" r="52" fill="none" stroke="#fef3c7" stroke-width="3" opacity="0.85"/>
-  <!-- Urban Street Network Grid -->
-  <g stroke="#fff7ed" stroke-width="6" stroke-linecap="round" opacity="0.92">
-    <line x1="36" y1="122" x2="220" y2="122"/>
-    <line x1="128" y1="34" x2="128" y2="216"/>
-    <line x1="68" y1="64" x2="188" y2="180"/>
+  <!-- Network Analysis: single location pin carrying a 3-node street network. Transparent background. -->
+  <path d="M128 14 C78 14 40 52 40 102 C40 166 128 242 128 242 C128 242 216 166 216 102 C216 52 178 14 128 14 Z"
+        fill="#0d9488"/>
+  <g stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="96" y1="80" x2="160" y2="80"/>
+    <line x1="96" y1="80" x2="128" y2="134"/>
+    <line x1="160" y1="80" x2="128" y2="134"/>
   </g>
-  <!-- Urban Residential Blocks with Facade Connections -->
-  <rect x="48" y="142" width="44" height="32" rx="5" fill="#fde68a" stroke="#7c2d12" stroke-width="3"/>
-  <line x1="70" y1="142" x2="70" y2="122" stroke="#22c55e" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="70" cy="142" r="5" fill="#16a34a" stroke="#ffffff" stroke-width="2"/>
-
-  <rect x="160" y="54" width="42" height="34" rx="5" fill="#fde68a" stroke="#7c2d12" stroke-width="3"/>
-  <line x1="160" y1="71" x2="128" y2="71" stroke="#22c55e" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="160" cy="71" r="5" fill="#16a34a" stroke="#ffffff" stroke-width="2"/>
-
-  <rect x="156" y="144" width="44" height="34" rx="5" fill="#fed7aa" stroke="#7c2d12" stroke-width="3"/>
-  <line x1="178" y1="144" x2="178" y2="122" stroke="#eab308" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="178" cy="144" r="5" fill="#eab308" stroke="#ffffff" stroke-width="2"/>
-
-  <!-- Central Target Facility Beacon Pin -->
-  <path d="M128 66 C106 66 90 82 90 103 C90 130 128 164 128 164 C128 164 166 130 166 103 C166 82 150 66 128 66 Z"
-        fill="#ffffff" stroke="#7c2d12" stroke-width="5"/>
-  <circle cx="128" cy="102" r="16" fill="#ea580c"/>
-  <circle cx="128" cy="102" r="6" fill="#fef3c7"/>
+  <g fill="#ffffff">
+    <circle cx="96" cy="80" r="16"/>
+    <circle cx="160" cy="80" r="16"/>
+    <circle cx="128" cy="134" r="16"/>
+  </g>
+  <circle cx="128" cy="134" r="7" fill="#0d9488"/>
 </svg>

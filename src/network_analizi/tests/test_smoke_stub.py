@@ -57,6 +57,19 @@ class TestSmoke(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.parse_thresholds("1,2,3,4,5,6,7,8,9,10,11,12")
 
+    def test_facility_pedshed_ratio(self):
+        # pedshed_j = A_network / (pi R^2) x 100 (guide 8B.3); a 1000 m reached street with a
+        # 25 m road buffer gives 1000*50 + pi*25^2 m^2 against a 500 m circle.
+        import math
+        at = importlib.import_module(f"{PKG}.analysis_task")
+        task = at.AnalysisTask({}, {}, QgsCoordinateReferenceSystem("EPSG:5253"), QgsProject.instance().transformContext())
+        res = {"thresholds": [500.0], "fac_pieces": {1: [(0.0, 0.0, 1000.0, 0.0)], 2: []}}
+        ped = task._facility_pedshed(res, 25.0)
+        expected = (1000.0 * 50.0 + math.pi * 25.0 ** 2) / (math.pi * 500.0 ** 2) * 100.0
+        self.assertAlmostEqual(ped[1], expected, delta=0.1)
+        self.assertEqual(ped[2], 0.0)
+        self.assertNotIn("fac_pieces", res)
+
     def test_report_and_labels_multilingual(self):
         net = importlib.import_module(f"{PKG}.network")
         rep = importlib.import_module(f"{PKG}.report")
@@ -88,7 +101,7 @@ class TestSmoke(unittest.TestCase):
 
         # Turkish Report
         html_tr = rep.build_report_html(res, params, 1.23, "EPSG:5253 Standardı", lang="tr")
-        self.assertIn("Erişen Nereye", html_tr)
+        self.assertIn("Erişen Nereden", html_tr)
         self.assertIn("%", html_tr)
 
         # Chinese Report
@@ -169,7 +182,7 @@ class TestSmoke(unittest.TestCase):
         self.assertEqual(len(pt_layers), 1)
         sym = pt_layers[0].renderer().symbol()
         self.assertEqual(sym.color().name().lower(), "#2563eb")
-        self.assertGreaterEqual(sym.size(), 5.0)
+        self.assertAlmostEqual(sym.size(), 3.0)
         proj.clear()
 
         # 2. Standalone capacity_only -> ONLY From Capacity Status + To Demand & Adequacy (NO road route lines!)
@@ -221,8 +234,8 @@ class TestSmoke(unittest.TestCase):
 
         tr_idx = dlg.cmb_lang.findData("tr")
         dlg.cmb_lang.setCurrentIndex(tr_idx)
-        self.assertIn("Nereden", dlg.lbl_parks.text())
-        self.assertIn("Nereye", dlg.lbl_buildings.text())
+        self.assertIn("Nereye", dlg.lbl_parks.text())
+        self.assertIn("Nereden", dlg.lbl_buildings.text())
 
         p_idx = dlg.cmb_mpyy_preset.findData("primary_school")
         self.assertGreaterEqual(p_idx, 0)
@@ -242,7 +255,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.2.0")
+        self.assertEqual(cp.get("general", "version"), "6.4.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

@@ -1,5 +1,24 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
+## [6.4.0] - 2026-12-11
+### Fixed (methodology)
+- **Facility "Isolated" status**: was assigned when a facility had no destination for which it was the nearest one (so every facility was "Isolated" when no To layer was chosen). It now follows the pedshed definition: each facility's own network catchment at the largest distance, divided by the circle area pi R^2; below 40% = Isolated (Leslie et al., 2007). The ratio is written to a new `Pedshed_Pct` field and shown next to the status in the report.
+- **E2SFCA beta = 0** (classic 2SFCA) was impossible: the spin box started at 0.1 and `0 or 1.5` silently turned 0 into 1.5. Beta 0 is now accepted; panel default is 1.0.
+
+### Changed
+- "Include snap / connection distance" is on by default so network distances d_ij include the connection legs (saved settings are kept).
+- The capacity report states the E2SFCA decay used (beta, d0) and warns when more than 250 facilities forced the nearest-facility approximation.
+
+## [6.3.0] - 2026-12-10
+### Fixed
+- Travel-time runs appeared frozen at ~87%: isochrone polygons were built by buffering one huge multi-line collection in a single GEOS call. Segments are now buffered individually and dissolved with a cascaded union (synthetic 3 km grid benchmark: geometry stage 41.9 s → 3.2 s). Progress now advances and cancel is honoured during this stage.
+
+### Changed
+- Output symbology: route network lines 0.5 mm; facility (From) points 3 mm; residential / demand (To) points 1 mm.
+- Turkish UI, layer names and report: the "Nereden" and "Nereye" labels were swapped (facility layers are now labelled "Nereye", residential layers "Nereden"). Analysis logic is unchanged.
+- New plugin icon: a single network pin on a transparent background.
+- Isochrone / Euclidean-buffer layer names no longer repeat the unit (e.g. "400 / 800 / 1200 m m", "5 / 10 / 15 dk m").
+
 ## [6.2.0] - 2026-12-10
 
 ### Changed

@@ -2,6 +2,7 @@
 """Core headless unit tests for RoadNetwork and facade-based accessibility: python -m unittest discover -s tests"""
 import os
 import sys
+import math
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -242,6 +243,53 @@ class TestNetwork(unittest.TestCase):
         self.assertAlmostEqual(res_tie["allocations"][2]["weight"], 300.0, places=2)
         self.assertAlmostEqual(res_tie["allocations"][1]["load_ratio"], 1.0, places=2)
         self.assertAlmostEqual(res_tie["allocations"][2]["load_ratio"], 1.0, places=2)
+
+    def test_beta_zero_is_classic_2sfca(self):
+        # beta = 0 must be honoured (classic 2SFCA, w(d) = 1 inside d0), not replaced by a default.
+        roads = [(1, [(0, 0), (1000, 0)])]
+        parks = [{"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 500.0}]
+        blds = [
+            (10, 100.0, 0.0, 1.0, [(100.0, 0.0)], 1000.0),
+            (11, 400.0, 0.0, 1.0, [(400.0, 0.0)], 3000.0),
+        ]
+        res = N.analyze(
+            roads,
+            parks,
+            blds,
+            {
+                "analysis_mode": "capacity_only",
+                "thresholds": [500],
+                "mpyy_preset": "custom",
+                "ref_area_m2": 500.0,
+                "ref_capacity": 100.0,
+                "total_population": 200.0,
+                "max_snap": 50.0,
+                "fca_decay": 0.0,
+            },
+        )
+        self.assertEqual(res["stats"]["fca_decay"], 0.0)
+        self.assertEqual(res["stats"]["fca_method"], "e2sfca")
+        # R_j = S_j / sum_i P_i = 100 / 200
+        self.assertAlmostEqual(res["allocations"][1]["supply_ratio_r"], 0.5, places=6)
+        # A_i = sum_j R_j (no decay) for both blocks
+        self.assertAlmostEqual(res["building_metrics"][10]["fca_score"], 0.5, places=6)
+        self.assertAlmostEqual(res["building_metrics"][11]["fca_score"], 0.5, places=6)
+
+    def test_per_facility_catchment_not_partitioned(self):
+        # Pedshed is judged per facility: each facility keeps its own full network reach,
+        # even where a neighbouring facility is nearer.
+        roads = [(1, [(0, 0), (2000, 0)])]
+        parks = [
+            {"id": 1, "centroid": (900, 0), "ring": [(900, 0)], "area_m2": 0.0},
+            {"id": 2, "centroid": (1100, 0), "ring": [(1100, 0)], "area_m2": 0.0},
+        ]
+        params = {"analysis_mode": "route_access", "thresholds": [500], "max_snap": 50.0}
+        res = N.analyze(roads, parks, [], params)
+        for pid in (1, 2):
+            length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2 in res["fac_pieces"][pid])
+            self.assertAlmostEqual(length, 1000.0, places=3)
+        res_cap = N.analyze(roads, parks, [], dict(params, analysis_mode="capacity_only"))
+        self.assertEqual(res_cap["fac_pieces"], {})
 
     def test_outward_travel_time_mode(self):
         roads = [(1, [(0, 0), (2000, 0)])]
