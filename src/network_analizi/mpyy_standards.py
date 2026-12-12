@@ -27,6 +27,13 @@ MPYY_PRESETS: Dict[str, Dict[str, object]] = {
         "min_unit_m2": (500.0, 500.0, 500.0, 500.0),
         "default_radius_m": 500.0,
     },
+    # Whole education category (kindergarten + primary + middle + high school), the EK-2
+    # "Eğitim tesisleri alanı" total. Use it when the facility layer holds all school types.
+    "education_total": {
+        "m2_per_person": (6.5, 6.5, 6.6, 6.6),
+        "min_unit_m2": (1500.0, 1500.0, 1500.0, 2000.0),
+        "default_radius_m": 500.0,
+    },
     "primary_school": {
         "m2_per_person": (2.0, 2.0, 2.0, 2.03),
         "min_unit_m2": (5000.0, 5000.0, 5000.0, 5000.0),
@@ -135,6 +142,35 @@ def distribute_population_equal(
     if tot <= 0.0:
         return [0.0] * n, "none"
     return [tot / float(n)] * n, "equal_per_feature"
+
+
+def distribute_population_by_field(
+    field_values: List[float],
+    total_population: float,
+) -> Tuple[List[float], str]:
+    """Scales per-block population field values so that they sum to total_population.
+
+    Keeps the relative distribution given by the field (e.g. block population or
+    residential floor area) instead of overwriting it with an equal split.
+    """
+    n = len(field_values)
+    if n == 0:
+        return [], "none"
+    tot = float(total_population or 0.0)
+    clean = [max(0.0, float(v or 0.0)) for v in field_values]
+    s = sum(clean)
+    if tot <= 0.0 or s <= 1e-9:
+        return clean, "attribute_field"
+    return [tot * (v / s) for v in clean], "field_scaled"
+
+
+def adequacy_status(fca_score: float, tol: float = 1e-6) -> str:
+    """Block adequacy from the 2SFCA score (served persons per person).
+
+    score = sum_j (C_j / D_j) * w(d_ij), with C_j = area_j / (m²/person). A score of 1 means the
+    facilities reachable from the block supply exactly the EK-2 standard for its population.
+    """
+    return "adequate" if float(fca_score or 0.0) >= 1.0 - tol else "inadequate"
 
 
 def distribute_population_area_weighted(

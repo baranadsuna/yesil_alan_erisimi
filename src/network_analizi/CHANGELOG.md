@@ -1,5 +1,18 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
+## [Unreleased]
+### Fixed (capacity methodology)
+- **Block adequacy now comes from the block's own 2SFCA score**, the same logic as the PLN 3113 plugin: score = sum_j (C_j / D_j) w(d_ij), C_j = facility area / (m²/person). Score >= 1 means the facilities the block reaches meet the EK-2 standard for its population ("Adequate"), below 1 is "Inadequate". Before, every block simply copied the status of its single nearest facility, so a block reaching two schools with spare room was painted red when its nearest one was overloaded.
+- **Blocks beyond the walking distance were shown as "Within Capacity"** (they inherited the nearest facility's status even when out of reach). They are now "Unreached".
+- **Population field was ignored when a total population was entered.** If a population field is chosen on the destination layer it is now kept and scaled to the entered total (`field_scaled`); without a field the equal split stays.
+
+### Added
+- `education_total` preset: EK-2 whole education category (kindergarten + primary + middle + high school) = 6.5 m²/person (6.6 above 150,000). Use it when the facility layer holds all school types; `primary_school` (2 m²/person) only fits a layer of primary schools. Example: 65,000 people need 65,000 x 6.5 = 422,500 m² of education area, not 130,000 m².
+- Report lines: EK-2 need vs supply (population x m²/person against total facility area) and the share of population in adequate blocks with the population-weighted mean score.
+
+### Changed
+- E2SFCA beta default 1.0 -> 0.0 (classic 2SFCA, no distance decay), matching the MPYY radius logic: inside the radius a facility counts fully.
+
 ## [6.6.0] - 2026-12-11
 ### Changed
 - **Population distribution**: the total population entered on the Capacity page is split **equally** across all destination features (every block gets the same number of people) instead of proportionally to block area. Labels updated in all 5 languages.

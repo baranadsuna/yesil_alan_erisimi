@@ -953,11 +953,19 @@ def analyze(
 
     pop_dist_mode = "attribute_field" if use_weight_field else "unit_per_block"
     pop_distributed = False
+    has_pop_field = bool(params.get("has_pop_field", False))
     if total_pop_input > 0.0 and parsed_bldgs:
-        # Equal split: every destination feature receives the same share of the total
-        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_equal(
-            len(parsed_bldgs), total_pop_input
-        )
+        if has_pop_field:
+            # A population (or residential area) field is given: keep its distribution,
+            # only scale it to the entered total
+            disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_by_field(
+                [item[3] for item in parsed_bldgs], total_pop_input
+            )
+        else:
+            # Equal split: every destination feature receives the same share of the total
+            disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_equal(
+                len(parsed_bldgs), total_pop_input
+            )
         parsed_bldgs = [
             (bid, bx, by, disagg_pops[idx], f_pts, b_area)
             for idx, (bid, bx, by, _bw, f_pts, b_area) in enumerate(parsed_bldgs)
@@ -1181,19 +1189,26 @@ def analyze(
             "area_m2": data["area_m2"],
         }
 
-    # Finalize E2SFCA score and assigned facility capacity status on every destination block
+    # Finalize E2SFCA score and adequacy on every destination block. A block is judged by its own
+    # 2SFCA score (all facilities it reaches, shared with everyone else who reaches them), not by
+    # the load of its single nearest facility: score >= 1 means the EK-2 standard is met there.
+    adequate_pop = 0.0
+    weighted_score = 0.0
     for b in b_out:
-        bid_cur, lab_cur = b[0], b[5]
+        bid_cur = b[0]
         bm = building_metrics[bid_cur]
         if capacity_enabled:
             pairs = bldg_fca_pairs.get(bid_cur, [])
             bm["fca_score"] = sum(supply_ratio_map.get(pid, 0.0) * dw for pid, dw in pairs)
-            if lab_cur in allocations_summary:
-                bm["fac_status"] = allocations_summary[lab_cur]["cap_status"]
-            elif b[6] is None:
+            weighted_score += bm["fca_score"] * b[3]
+            if b[6] is None:
                 bm["fac_status"] = "unsnapped"
-            else:
+            elif b[4] is None:
                 bm["fac_status"] = "unreached"
+            else:
+                bm["fac_status"] = mpyy_standards.adequacy_status(bm["fca_score"])
+                if bm["fac_status"] == "adequate":
+                    adequate_pop += b[3]
         else:
             bm["fac_status"] = "within_capacity" if b[4] is not None else ("unsnapped" if b[6] is None else "unreached")
 
@@ -1206,6 +1221,14 @@ def analyze(
     stats["ref_capacity"] = ref_capacity
     stats["m2_per_person"] = m2_per_person
     stats["total_capacity"] = total_capacity
+    # EK-2 check for the whole study area: need = population x m²/person vs supplied facility area
+    stats["required_area_m2"] = (total_w * m2_per_person) if (capacity_enabled and m2_per_person > 0.0) else None
+    stats["supply_area_m2"] = (
+        sum(float(p.get("area_m2", 0.0) or 0.0) for p in parks) if capacity_enabled else None
+    )
+    stats["adequate_pop"] = adequate_pop if capacity_enabled else None
+    stats["adequate_pop_share"] = (adequate_pop / total_w) if (capacity_enabled and total_w > 0.0) else None
+    stats["mean_fca_score"] = (weighted_score / total_w) if (capacity_enabled and total_w > 0.0) else None
     stats["fca_decay"] = fca_decay
     # "e2sfca": full two-step catchments; "nearest_only": approximation used when there are
     # more facilities than MAX_PER_FACILITY_RUNS (demand counted only for the nearest facility).

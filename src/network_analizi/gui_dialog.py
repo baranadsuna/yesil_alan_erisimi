@@ -1092,7 +1092,7 @@ class GreenAccessDockWidget(QDockWidget):
         self.cmb_origin.addItem("Centroid", "centroid")
         self.spn_snap = self._spin(10, 2000, 200, 0, " m")
         self.spn_area = self._spin(0, 1e7, 0, 0, " m²", 100)
-        self.spn_fca_decay = self._spin(0.0, 5.0, 1.0, 2, "", 0.1)
+        self.spn_fca_decay = self._spin(0.0, 5.0, 0.0, 2, "", 0.1)
         self.chk_offset = WrapCheckBox()
 
         self.lbl_entry_mode = self._field_label()
@@ -1565,7 +1565,7 @@ class GreenAccessDockWidget(QDockWidget):
 
         self.spn_snap.setValue(float(g("snap", 200)))
         self.spn_area.setValue(float(g("min_area", 0)))
-        self.spn_fca_decay.setValue(float(g("fca_decay", 1.0)))
+        self.spn_fca_decay.setValue(float(g("fca_decay", 0.0)))
         self.chk_offset.setChecked(str(g("offset", "true")).lower() == "true")
         self.spn_buf.setValue(float(g("buf", 28)))
         self.chk_debug.setChecked(str(g("debug", "false")).lower() == "true")
@@ -1771,6 +1771,7 @@ class GreenAccessDockWidget(QDockWidget):
             "ref_capacity": self.spn_ref_cap.value(),
             "fca_decay": self.spn_fca_decay.value(),
             "use_weight": bool(weight_field) or (total_pop_val > 0.0),
+            "has_pop_field": bool(weight_field),
             "weight_label": weight_field or self._tr("pop_default_label"),
         }
         self._params = params

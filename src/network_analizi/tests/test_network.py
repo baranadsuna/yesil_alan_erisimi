@@ -171,6 +171,38 @@ class TestNetwork(unittest.TestCase):
         self.assertEqual((ra3, m3), (5000.0, 2.03))
         self.assertAlmostEqual(rc3, 5000.0 / 2.03, places=2)
 
+    def test_population_field_scaled_and_education_total_preset(self):
+        pops, mode = M.distribute_population_by_field([100.0, 300.0], 2000.0)
+        self.assertEqual(mode, "field_scaled")
+        self.assertEqual(pops, [500.0, 1500.0])
+        _ra, _rc, m2pp = M.preset_baseline("education_total", 65000.0)
+        self.assertEqual(m2pp, 6.5)
+        self.assertAlmostEqual(65000.0 * m2pp, 422500.0, places=3)
+
+    def test_block_adequacy_uses_2sfca_score_not_nearest_load(self):
+        # Two schools of 1000 m2 at 2 m2/person -> 500 persons each; 4 blocks x 250 persons = 1000.
+        # Every block reaches both schools, so supply exactly meets the standard everywhere, even though
+        # nearest-facility assignment sends 3 of the 4 blocks to the left school (750 > 500).
+        roads = [(1, [(0, 0), (400, 0)])]
+        parks = [
+            {"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 1000.0},
+            {"id": 2, "centroid": (400, 0), "ring": [(400, 0)], "area_m2": 1000.0},
+        ]
+        blds = [(10 + k, x, 0.0, 1.0, [(x, 0.0)], 1000.0) for k, x in enumerate((50.0, 100.0, 150.0, 300.0))]
+        res = N.analyze(roads, parks, blds, {
+            "analysis_mode": "capacity_only", "thresholds": [500], "total_population": 1000.0,
+            "mpyy_preset": "custom", "ref_area_m2": 1000.0, "ref_capacity": 500.0,
+            "fca_decay": 0.0, "max_snap": 50.0,
+        })
+        self.assertEqual(res["allocations"][1]["cap_status"], "overcapacity")
+        for bid in (10, 11, 12, 13):
+            self.assertAlmostEqual(res["building_metrics"][bid]["fca_score"], 1.0, places=6)
+            self.assertEqual(res["building_metrics"][bid]["fac_status"], "adequate")
+        st = res["stats"]
+        self.assertAlmostEqual(st["required_area_m2"], 2000.0, places=3)
+        self.assertAlmostEqual(st["supply_area_m2"], 2000.0, places=3)
+        self.assertAlmostEqual(st["adequate_pop_share"], 1.0, places=6)
+
     def test_overcapacity_detection_and_e2sfca_and_tie_splitting(self):
         roads = [(1, [(0, 0), (1000, 0)])]
         # Facility area 500 m² with baseline 500 m² = 100 persons -> cap = 100.0
