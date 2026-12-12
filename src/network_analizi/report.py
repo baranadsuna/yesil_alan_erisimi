@@ -135,7 +135,7 @@ def build_report_html(
     h.append(f"<h2 style='margin-bottom:4px;color:#0f172a;font-size:18px'>{_t(title_key)}</h2>")
     h.append(f"<p style='color:#64748b;margin-top:0;font-size:12px'>⏱ {_t('status_completed', elapsed)} | <b>CRS:</b> {crs_note or 'EPSG:5253'}</p>")
 
-    # 0. MPYY / Dynamic Capacity & Area-Weighted Population Card (Capacity mode only)
+    # 0. MPYY / Dynamic Capacity & Population Card (Capacity mode only)
     tw = float(st.get("total_weight", 0.0) or 0.0)
     if (cap_active or pop_dist) and not is_time and not is_route_only:
         preset_k = str(st.get("mpyy_preset", "custom"))
@@ -273,7 +273,7 @@ def build_report_html(
         h.append(ahdr)
 
         for pid, d in sorted(allocs.items(), key=lambda x: str(x[0])):
-            area_ha = fmt_num(d.get("area_m2", 0.0) / 10000.0, 2, lang=lang)
+            area_ha = fmt_num(d.get("area_m2", 0.0), 0, lang=lang)  # shown in m2
             bld_count = d.get("buildings", 0)
             w_val = float(d.get("weight", 0.0))
             pop_sum = fmt_num(w_val, 1, lang=lang)

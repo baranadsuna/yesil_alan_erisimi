@@ -933,7 +933,7 @@ def analyze(
     progress(78)
 
     # ------------------------------------------------------------------
-    # Dynamic Area-Weighted Population Distribution & Capacity Scaling
+    # Equal Population Distribution & Dynamic Capacity Scaling
     # ------------------------------------------------------------------
     status("status_eval_buildings")
     total_pop_input = max(0.0, float(params.get("total_population", 0.0) or 0.0))
@@ -954,8 +954,9 @@ def analyze(
     pop_dist_mode = "attribute_field" if use_weight_field else "unit_per_block"
     pop_distributed = False
     if total_pop_input > 0.0 and parsed_bldgs:
-        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_area_weighted(
-            b_areas, total_pop_input
+        # Equal split: every destination feature receives the same share of the total
+        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_equal(
+            len(parsed_bldgs), total_pop_input
         )
         parsed_bldgs = [
             (bid, bx, by, disagg_pops[idx], f_pts, b_area)

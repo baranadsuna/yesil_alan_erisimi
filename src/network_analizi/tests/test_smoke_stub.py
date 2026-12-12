@@ -70,6 +70,31 @@ class TestSmoke(unittest.TestCase):
         self.assertEqual(ped[2], 0.0)
         self.assertNotIn("fac_pieces", res)
 
+    def test_capacity_layer_area_in_m2(self):
+        # A 3,480 m2 school with MPYY primary school (2 m2/person) serves 1,740 persons; area in m2.
+        net = importlib.import_module(f"{PKG}.network")
+        outputs = importlib.import_module(f"{PKG}.outputs")
+        rep = importlib.import_module(f"{PKG}.report")
+        school = QgsGeometry.fromWkt("POLYGON((0 0, 60 0, 60 58, 0 58, 0 0))")  # 3,480 m2
+        parks = [{"id": 1, "centroid": (30.0, 29.0), "ring": [(60.0, 29.0)], "area_m2": school.area()}]
+        roads = [(1, [(70, -500), (70, 500)])]
+        blds = [(10, 120.0, 0.0, 1.0, [(80.0, 0.0)], 2000.0), (11, 120.0, 50.0, 1.0, [(80.0, 50.0)], 9000.0)]
+        params = {"analysis_mode": "capacity_only", "thresholds": [500.0], "total_population": 1000.0,
+                  "mpyy_preset": "primary_school", "max_snap": 50.0}
+        res = net.analyze(roads, parks, blds, params)
+        res["park_geoms"] = {1: school}
+        res["bldg_geoms"] = {}
+        proj = QgsProject.instance()
+        proj.setCrs(QgsCoordinateReferenceSystem("EPSG:5253"))
+        outputs.build_layers(res, params, QgsCoordinateReferenceSystem("EPSG:5253"), proj, "Cap", lang="tr")
+        f = next(proj.mapLayersByName("Nereye – Kapasite Durumu")[0].getFeatures())
+        self.assertAlmostEqual(f["Area_m2"], 3480.0, places=1)
+        self.assertAlmostEqual(f["Capacity"], 1740.0, places=1)
+        pops = sorted(g["Population"] for g in proj.mapLayersByName("Nereden – Talep ve Yeterlilik")[0].getFeatures())
+        self.assertEqual(pops, [500.0, 500.0])  # equal split despite 2,000 vs 9,000 m2 blocks
+        self.assertIn("Alan (m²)", rep.build_report_html(res, params, 1.0, "EPSG:5253", lang="tr"))
+        proj.clear()
+
     def test_report_and_labels_multilingual(self):
         net = importlib.import_module(f"{PKG}.network")
         rep = importlib.import_module(f"{PKG}.report")
@@ -255,7 +280,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.4.0")
+        self.assertEqual(cp.get("general", "version"), "6.6.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

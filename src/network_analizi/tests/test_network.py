@@ -151,11 +151,12 @@ class TestNetwork(unittest.TestCase):
         self.assertAlmostEqual(conn[6], 104.0, places=1)  # qy on top road
         self.assertEqual(r["stats"]["per_threshold"][250]["buildings"], 1)
 
-    def test_area_weighted_population_and_dynamic_capacity_scaling(self):
-        pops, mode = M.distribute_population_area_weighted([1000.0, 3000.0], 400.0)
-        self.assertEqual(mode, "area_weighted")
-        self.assertAlmostEqual(pops[0], 100.0, places=4)
-        self.assertAlmostEqual(pops[1], 300.0, places=4)
+    def test_equal_population_and_dynamic_capacity_scaling(self):
+        # Total population is split equally across destination features, regardless of block size
+        pops, mode = M.distribute_population_equal(4, 400.0)
+        self.assertEqual(mode, "equal_per_feature")
+        self.assertEqual(pops, [100.0, 100.0, 100.0, 100.0])
+        self.assertEqual(M.distribute_population_equal(0, 400.0), ([], "none"))
 
         # Custom reference baseline: 500 m² = 100 persons
         self.assertAlmostEqual(M.scale_facility_capacity(500.0, 500.0, 100.0), 100.0, places=4)
@@ -174,7 +175,7 @@ class TestNetwork(unittest.TestCase):
         roads = [(1, [(0, 0), (1000, 0)])]
         # Facility area 500 m² with baseline 500 m² = 100 persons -> cap = 100.0
         parks = [{"id": 1, "centroid": (0, 0), "ring": [(0, 0)], "area_m2": 500.0}]
-        # 2 residential blocks (1000 m² and 3000 m²), total_population = 200 -> 50 and 150 assigned -> 200 total!
+        # 2 residential blocks (1000 m² and 3000 m²), total_population = 200 -> 100 each (equal split) -> 200 total
         blds = [
             (10, 100.0, 0.0, 1.0, [(100.0, 0.0)], 1000.0),
             (11, 200.0, 0.0, 1.0, [(200.0, 0.0)], 3000.0),
@@ -199,8 +200,9 @@ class TestNetwork(unittest.TestCase):
         self.assertAlmostEqual(alloc["load_ratio"], 2.0, places=3)
         self.assertEqual(alloc["cap_status"], "overcapacity")
         self.assertGreater(alloc["supply_ratio_r"], 0.0)
-        self.assertAlmostEqual(res_over["building_metrics"][10]["pop"], 50.0, places=3)
-        self.assertAlmostEqual(res_over["building_metrics"][11]["pop"], 150.0, places=3)
+        self.assertAlmostEqual(res_over["building_metrics"][10]["pop"], 100.0, places=3)
+        self.assertAlmostEqual(res_over["building_metrics"][11]["pop"], 100.0, places=3)
+        self.assertEqual(res_over["stats"]["pop_distribution_mode"], "equal_per_feature")
         self.assertGreater(res_over["building_metrics"][10]["fca_score"], 0.0)
 
         # Within capacity check (80 < 100)

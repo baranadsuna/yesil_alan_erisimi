@@ -79,7 +79,7 @@
   <g transform="translate(490, 18)">
     <rect width="450" height="304" rx="10" fill="#0f172a" stroke="#22c55e" stroke-width="1.8"/>
     <rect x="14" y="12" width="422" height="32" rx="6" fill="#052e16" fill-opacity="0.85" stroke="#16a34a" stroke-width="1"/>
-    <text x="26" y="33" fill="#4ade80" font-size="13" font-weight="700" class="ui">✅ Closest Road-Facing Facade Engine (v5.3.0)</text>
+    <text x="26" y="33" fill="#4ade80" font-size="13" font-weight="700" class="ui">✅ Closest Road-Facing Facade Engine (v6.6.0)</text>
 
     <!-- Roads -->
     <line x1="40" y1="90" x2="390" y2="90" stroke="#334155" stroke-width="5" stroke-linecap="round"/>

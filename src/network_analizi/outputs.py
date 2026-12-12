@@ -293,7 +293,7 @@ def build_layers(
         fac_fields = [
             ("From_ID", "int"),
             ("Name", "string"),
-            ("Area_ha", "double"),
+            ("Area_m2", "double"),
             ("Capacity", "double"),
             ("Assigned_P", "double"),
             ("Load_Ratio", "double"),
@@ -319,7 +319,7 @@ def build_layers(
         for pid, data in allocations.items():
             geom = park_geoms.get(pid)
             if geom and not geom.isEmpty():
-                p_area_ha = round(float(data.get("area_m2", 0.0)) / 10000.0, 2)
+                p_area_m2 = round(float(data.get("area_m2", 0.0)), 1)
                 blds_cnt = int(data.get("buildings", 0))
                 mean_d = data.get("mean_dist")
                 served_pop = round(float(data.get("weight", 0.0)), 1)
@@ -341,7 +341,7 @@ def build_layers(
                 row_attrs = [
                     pid,
                     str(data.get("name") or f"#{pid}"),
-                    p_area_ha,
+                    p_area_m2,
                     None if cap_val is None else round(float(cap_val), 1),
                     served_pop,
                     None if load_r is None else round(float(load_r), 3),
@@ -444,7 +444,7 @@ def build_layers(
                 ("To_ID", "int"),
                 ("From_ID", "int"),
                 ("Area_m2", "double"),
-                ("Pop_AreaW", "double"),
+                ("Population", "double"),
                 ("Dist_m", "double"),
                 ("FCA_Score", "double"),
                 ("Cap_Status", "string"),

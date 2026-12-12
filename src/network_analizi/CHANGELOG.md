@@ -1,5 +1,11 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
+## [6.6.0] - 2026-12-11
+### Changed
+- **Population distribution**: the total population entered on the Capacity page is split **equally** across all destination features (every block gets the same number of people) instead of proportionally to block area. Labels updated in all 5 languages.
+- Facility area is reported in **m²** (`Area_m2`, report column "Area (m²)") instead of hectares.
+- Demand layer field `Pop_AreaW` renamed to `Population`.
+
 ## [6.4.0] - 2026-12-11
 ### Fixed (methodology)
 - **Facility "Isolated" status**: was assigned when a facility had no destination for which it was the nearest one (so every facility was "Isolated" when no To layer was chosen). It now follows the pedshed definition: each facility's own network catchment at the largest distance, divided by the circle area pi R^2; below 40% = Isolated (Leslie et al., 2007). The ratio is written to a new `Pedshed_Pct` field and shown next to the status in the report.

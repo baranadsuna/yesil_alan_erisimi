@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Dockable 4-page studio GUI for Network Accessibility Analysis v6.4.0.
+Dockable 4-page studio GUI for Network Accessibility Analysis v6.6.0.
 Author / Developer: Baran Adsuna (https://github.com/baranadsuna)
 CRS Standard: EPSG:5253 (TUREF / TM30)
 Dual Compatible: QGIS 3.22+ and QGIS 4.x (Qt5 & Qt6)
@@ -53,7 +53,7 @@ from .analysis_task import AnalysisTask, choose_calc_crs, log
 from .compat import align_center, align_right, align_top, dock_left, dock_left_right, dock_none, dock_right, layer_filter
 from .outputs import build_layers
 
-PLUGIN_VERSION = "6.4.0"
+PLUGIN_VERSION = "6.6.0"
 SETTINGS_PREFIX = "UrbanAccessibilityAnalysis_v61/"
 MAX_THRESHOLDS = 10
 SNAP_EDGE_MARGIN_PX = 18  # Only snap when dragged within 18px of the outer left/right edge
