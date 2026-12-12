@@ -9,7 +9,7 @@ Generates responsive, academic-grade HTML audit reports in 5 languages
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from . import i18n
 
@@ -135,7 +135,7 @@ def build_report_html(
     h.append(f"<h2 style='margin-bottom:4px;color:#0f172a;font-size:18px'>{_t(title_key)}</h2>")
     h.append(f"<p style='color:#64748b;margin-top:0;font-size:12px'>⏱ {_t('status_completed', elapsed)} | <b>CRS:</b> {crs_note or 'EPSG:5253'}</p>")
 
-    # 0. MPYY / Dynamic Capacity & Area-Weighted Population Card (Capacity mode only)
+    # 0. MPYY / Dynamic Capacity & Population Card (Capacity mode only)
     tw = float(st.get("total_weight", 0.0) or 0.0)
     if (cap_active or pop_dist) and not is_time and not is_route_only:
         preset_k = str(st.get("mpyy_preset", "custom"))
@@ -174,6 +174,19 @@ def build_report_html(
                 f"<span style='color:#dc2626;font-weight:700'>Overcapacity: {over_n}</span> | "
                 f"<span style='color:#64748b'>Unused: {unused_n}</span></li>"
             )
+            beta_v = float(st.get("fca_decay", 1.0) or 0.0)
+            d0_v = fmt_m(max(st.get("per_threshold", {}).keys() or [0.0]))
+            if st.get("fca_method") == "nearest_only":
+                h.append(
+                    "<li style='color:#b45309'><b>E2SFCA approximation:</b> more than 250 facilities, so each "
+                    "facility's catchment demand counts only the destinations for which it is the nearest facility.</li>"
+                )
+            elif st.get("fca_method") == "e2sfca":
+                h.append(
+                    f"<li><b>E2SFCA:</b> Gaussian decay w(d) = exp(&minus;&beta;(d/d<sub>0</sub>)<sup>2</sup>), "
+                    f"&beta; = {fmt_num(beta_v, 2, lang=lang)}, d<sub>0</sub> = {d0_v} m"
+                    f"{' (classic 2SFCA)' if beta_v == 0.0 else ''}.</li>"
+                )
         h.append("</ul></div>")
 
     # 1. Road Network Summary
@@ -260,7 +273,7 @@ def build_report_html(
         h.append(ahdr)
 
         for pid, d in sorted(allocs.items(), key=lambda x: str(x[0])):
-            area_ha = fmt_num(d.get("area_m2", 0.0) / 10000.0, 2, lang=lang)
+            area_ha = fmt_num(d.get("area_m2", 0.0), 0, lang=lang)  # shown in m2
             bld_count = d.get("buildings", 0)
             w_val = float(d.get("weight", 0.0))
             pop_sum = fmt_num(w_val, 1, lang=lang)
@@ -285,8 +298,13 @@ def build_report_html(
                     f"<td {td_style}>{fmt_num(sup_r, 3, lang=lang)}</td>"
                 )
             else:
-                status_text = _t("status_well_connected") if bld_count > 0 else _t("status_isolated")
-                status_color = "#15803d" if bld_count > 0 else "#b91c1c"
+                ped = (st.get("fac_pedshed") or {}).get(pid)
+                if ped is None:
+                    status_text, status_color = "—", "#64748b"
+                else:
+                    ok_ped = ped >= 40.0
+                    status_text = f"{_t('status_well_connected' if ok_ped else 'status_isolated')} (%{fmt_num(ped, 1, lang=lang)})"
+                    status_color = "#15803d" if ok_ped else "#b91c1c"
                 cap_cols = ""
 
             h.append(
@@ -301,7 +319,7 @@ def build_report_html(
     # 5. Pedshed Walkability Efficiency Ratio (Route & Travel-Time modes when computed)
     pedshed_stats = st.get("pedshed", {}) if not is_cap_only else {}
     if pedshed_stats:
-        h.append(f"<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🌐 Pedshed Walkability Efficiency Ratio</h3>")
+        h.append("<h3 style='margin-top:16px;margin-bottom:6px;color:#0f172a;font-size:14px'>🌐 Pedshed Walkability Efficiency Ratio</h3>")
         h.append("<table cellspacing='0' style='width:100%;border-collapse:collapse;margin-top:4px'>")
         h.append(
             f"<tr><th {th_left}>{_t('col_threshold')}</th><th {th_style}>{_t('col_net_area')}</th>"
@@ -324,7 +342,7 @@ def build_report_html(
                 f"<td {td_style} style='color:{status_color};font-weight:600'>{_t(status_key)}</td></tr>"
             )
         h.append("</table>")
-        h.append("<p style='margin-top:4px;color:#64748b;font-size:11px'><i>* Pedshed Ratio = (Network Catchment Area / Benchmark Circle Area) × 100%. Values &lt; 40% indicate street severance or isolation (Leslie et al., 2007).</i></p>")
+        h.append("<p style='margin-top:4px;color:#64748b;font-size:11px'><i>* Pedshed Ratio = (Network Catchment Area / Benchmark Circle Area) × 100%. Values &lt; 40% indicate street severance or isolation (Leslie et al., 2007). Rows above are the combined catchment of all facilities; each facility's own ratio (at the largest distance) is shown in its status and in the <code>Pedshed_Pct</code> field.</i></p>")
 
     # 6. Academic Methodology & Verified DOIs
     h.append(f"<h3 style='margin-top:20px;margin-bottom:6px;color:#0f172a;font-size:14px'>📚 {_t('report_references')}</h3>")

@@ -57,6 +57,44 @@ class TestSmoke(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.parse_thresholds("1,2,3,4,5,6,7,8,9,10,11,12")
 
+    def test_facility_pedshed_ratio(self):
+        # pedshed_j = A_network / (pi R^2) x 100 (guide 8B.3); a 1000 m reached street with a
+        # 25 m road buffer gives 1000*50 + pi*25^2 m^2 against a 500 m circle.
+        import math
+        at = importlib.import_module(f"{PKG}.analysis_task")
+        task = at.AnalysisTask({}, {}, QgsCoordinateReferenceSystem("EPSG:5253"), QgsProject.instance().transformContext())
+        res = {"thresholds": [500.0], "fac_pieces": {1: [(0.0, 0.0, 1000.0, 0.0)], 2: []}}
+        ped = task._facility_pedshed(res, 25.0)
+        expected = (1000.0 * 50.0 + math.pi * 25.0 ** 2) / (math.pi * 500.0 ** 2) * 100.0
+        self.assertAlmostEqual(ped[1], expected, delta=0.1)
+        self.assertEqual(ped[2], 0.0)
+        self.assertNotIn("fac_pieces", res)
+
+    def test_capacity_layer_area_in_m2(self):
+        # A 3,480 m2 school with MPYY primary school (2 m2/person) serves 1,740 persons; area in m2.
+        net = importlib.import_module(f"{PKG}.network")
+        outputs = importlib.import_module(f"{PKG}.outputs")
+        rep = importlib.import_module(f"{PKG}.report")
+        school = QgsGeometry.fromWkt("POLYGON((0 0, 60 0, 60 58, 0 58, 0 0))")  # 3,480 m2
+        parks = [{"id": 1, "centroid": (30.0, 29.0), "ring": [(60.0, 29.0)], "area_m2": school.area()}]
+        roads = [(1, [(70, -500), (70, 500)])]
+        blds = [(10, 120.0, 0.0, 1.0, [(80.0, 0.0)], 2000.0), (11, 120.0, 50.0, 1.0, [(80.0, 50.0)], 9000.0)]
+        params = {"analysis_mode": "capacity_only", "thresholds": [500.0], "total_population": 1000.0,
+                  "mpyy_preset": "primary_school", "max_snap": 50.0}
+        res = net.analyze(roads, parks, blds, params)
+        res["park_geoms"] = {1: school}
+        res["bldg_geoms"] = {}
+        proj = QgsProject.instance()
+        proj.setCrs(QgsCoordinateReferenceSystem("EPSG:5253"))
+        outputs.build_layers(res, params, QgsCoordinateReferenceSystem("EPSG:5253"), proj, "Cap", lang="tr")
+        f = next(proj.mapLayersByName("Nereye – Kapasite Durumu")[0].getFeatures())
+        self.assertAlmostEqual(f["Area_m2"], 3480.0, places=1)
+        self.assertAlmostEqual(f["Capacity"], 1740.0, places=1)
+        pops = sorted(g["Population"] for g in proj.mapLayersByName("Nereden – Talep ve Yeterlilik")[0].getFeatures())
+        self.assertEqual(pops, [500.0, 500.0])  # equal split despite 2,000 vs 9,000 m2 blocks
+        self.assertIn("Alan (m²)", rep.build_report_html(res, params, 1.0, "EPSG:5253", lang="tr"))
+        proj.clear()
+
     def test_report_and_labels_multilingual(self):
         net = importlib.import_module(f"{PKG}.network")
         rep = importlib.import_module(f"{PKG}.report")
@@ -88,7 +126,7 @@ class TestSmoke(unittest.TestCase):
 
         # Turkish Report
         html_tr = rep.build_report_html(res, params, 1.23, "EPSG:5253 Standardı", lang="tr")
-        self.assertIn("Erişen Nereye", html_tr)
+        self.assertIn("Erişen Nereden", html_tr)
         self.assertIn("%", html_tr)
 
         # Chinese Report
@@ -169,7 +207,7 @@ class TestSmoke(unittest.TestCase):
         self.assertEqual(len(pt_layers), 1)
         sym = pt_layers[0].renderer().symbol()
         self.assertEqual(sym.color().name().lower(), "#2563eb")
-        self.assertGreaterEqual(sym.size(), 5.0)
+        self.assertAlmostEqual(sym.size(), 3.0)
         proj.clear()
 
         # 2. Standalone capacity_only -> ONLY From Capacity Status + To Demand & Adequacy (NO road route lines!)
@@ -221,8 +259,8 @@ class TestSmoke(unittest.TestCase):
 
         tr_idx = dlg.cmb_lang.findData("tr")
         dlg.cmb_lang.setCurrentIndex(tr_idx)
-        self.assertIn("Nereden", dlg.lbl_parks.text())
-        self.assertIn("Nereye", dlg.lbl_buildings.text())
+        self.assertIn("Nereye", dlg.lbl_parks.text())
+        self.assertIn("Nereden", dlg.lbl_buildings.text())
 
         p_idx = dlg.cmb_mpyy_preset.findData("primary_school")
         self.assertGreaterEqual(p_idx, 0)
@@ -233,7 +271,7 @@ class TestSmoke(unittest.TestCase):
         self.assertAlmostEqual(dlg.spn_tt_speed.value(), 15.0, places=1)
         dlg.close()
 
-        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.1.0
+        # 5. Verify metadata.txt passes strict QGIS ConfigParser interpolation check at v6.2.0
         import configparser
         cp = configparser.ConfigParser()
         meta_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "metadata.txt")
@@ -242,7 +280,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.1.0")
+        self.assertEqual(cp.get("general", "version"), "6.6.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

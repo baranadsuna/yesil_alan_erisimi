@@ -30,6 +30,8 @@ except ImportError:  # pragma: no cover - direct module import in unit tests
     import mpyy_standards
 
 INF = float("inf")
+# Upper bound for per-facility Dijkstra runs (E2SFCA catchments and per-facility pedshed).
+MAX_PER_FACILITY_RUNS = 250
 
 
 class Cancelled(Exception):
@@ -910,10 +912,28 @@ def analyze(
 
     status("status_clipping_pieces")
     pieces, piece_len = net.service_pieces(dist, label, thresholds)
+
+    # Per-facility pedshed catchments: each facility's OWN network reach at the analysis
+    # distance (max threshold), independent of nearest-facility partitioning. The pedshed
+    # ratio and the Isolated label are judged per facility (Leslie et al., 2007).
+    fac_pieces: Dict[Any, List[Tuple[float, float, float, float]]] = {}
+    if analysis_mode != "capacity_only" and 0 < len(parks) <= MAX_PER_FACILITY_RUNS:
+        for park in parks:
+            if cancelled is not None and cancelled():
+                raise Cancelled()
+            pid = park["id"]
+            p_srcs = fac_sources.get(pid)
+            if not p_srcs:
+                fac_pieces[pid] = []
+                continue
+            d_map, l_map = net.dijkstra(p_srcs, cutoff)
+            p_pcs, _ = net.service_pieces(d_map, l_map, [max_t])
+            fac_pieces[pid] = [(x1, y1, x2, y2) for x1, y1, x2, y2, _c, _l, _r in p_pcs[max_t]]
+    stats["fac_pedshed_computed"] = bool(fac_pieces)
     progress(78)
 
     # ------------------------------------------------------------------
-    # Dynamic Area-Weighted Population Distribution & Capacity Scaling
+    # Equal Population Distribution & Dynamic Capacity Scaling
     # ------------------------------------------------------------------
     status("status_eval_buildings")
     total_pop_input = max(0.0, float(params.get("total_population", 0.0) or 0.0))
@@ -934,8 +954,9 @@ def analyze(
     pop_dist_mode = "attribute_field" if use_weight_field else "unit_per_block"
     pop_distributed = False
     if total_pop_input > 0.0 and parsed_bldgs:
-        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_area_weighted(
-            b_areas, total_pop_input
+        # Equal split: every destination feature receives the same share of the total
+        disagg_pops, pop_dist_mode = mpyy_standards.distribute_population_equal(
+            len(parsed_bldgs), total_pop_input
         )
         parsed_bldgs = [
             (bid, bx, by, disagg_pops[idx], f_pts, b_area)
@@ -988,7 +1009,7 @@ def analyze(
 
     # Per-facility bounded Dijkstra for simultaneous tie-splitting & E2SFCA
     per_fac_dist: Dict[Any, Dict[int, float]] = {}
-    if capacity_enabled and 0 < len(fac_sources) <= 250 and parsed_bldgs:
+    if capacity_enabled and 0 < len(fac_sources) <= MAX_PER_FACILITY_RUNS and parsed_bldgs:
         for pid, p_srcs in fac_sources.items():
             if cancelled is not None and cancelled():
                 raise Cancelled()
@@ -999,7 +1020,9 @@ def analyze(
     # ------------------------------------------------------------------
     # Building / Destination Evaluation, Demand Allocation & E2SFCA
     # ------------------------------------------------------------------
-    fca_decay = max(0.0, float(params.get("fca_decay", 1.5) or 1.5))
+    # beta = 0 is valid (classic 2SFCA, no distance decay); only a missing value falls back.
+    raw_beta = params.get("fca_decay")
+    fca_decay = max(0.0, float(raw_beta)) if raw_beta is not None else 1.0
     tie_tol_m = 0.01
     max_t_safe = max(max_t, 1e-9)
 
@@ -1184,6 +1207,11 @@ def analyze(
     stats["m2_per_person"] = m2_per_person
     stats["total_capacity"] = total_capacity
     stats["fca_decay"] = fca_decay
+    # "e2sfca": full two-step catchments; "nearest_only": approximation used when there are
+    # more facilities than MAX_PER_FACILITY_RUNS (demand counted only for the nearest facility).
+    stats["fca_method"] = (
+        ("e2sfca" if per_fac_dist else "nearest_only") if (capacity_enabled and parsed_bldgs) else None
+    )
     stats["overloaded_count"] = overloaded_cnt
     stats["within_capacity_count"] = within_cnt
     stats["unused_count"] = unused_cnt
@@ -1196,6 +1224,7 @@ def analyze(
         "time_intervals_min": time_intervals_min,
         "thresholds": thresholds,
         "pieces": pieces,
+        "fac_pieces": fac_pieces,
         "bridges": net.bridges,
         "access_points": access_points,
         "unsnapped_parks": unsnapped_parks,

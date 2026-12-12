@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Network Analysis: single location pin carrying a 3-node street network. Transparent background. -->
+  <path d="M128 14 C78 14 40 52 40 102 C40 166 128 242 128 242 C128 242 216 166 216 102 C216 52 178 14 128 14 Z"
+        fill="#0d9488"/>
+  <g stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <line x1="96" y1="80" x2="160" y2="80"/>
+    <line x1="96" y1="80" x2="128" y2="134"/>
+    <line x1="160" y1="80" x2="128" y2="134"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="96" cy="80" r="16"/>
+    <circle cx="160" cy="80" r="16"/>
+    <circle cx="128" cy="134" r="16"/>
+  </g>
+  <circle cx="128" cy="134" r="7" fill="#0d9488"/>
+</svg>

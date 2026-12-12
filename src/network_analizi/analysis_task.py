@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 import traceback
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.core import (
@@ -329,6 +329,67 @@ class AnalysisTask(QgsTask):
         finally:
             self.elapsed = time.time() - t0
 
+    def _buffer_union(self, lines: List[QgsGeometry], dist: float, segments: int = 8) -> QgsGeometry:
+        """Buffers many short service segments and dissolves them.
+
+        Buffering one huge multi-line collection in a single GEOS call is
+        dramatically slower on dense networks (the travel-time run appeared to
+        freeze at ~87%). Buffering each segment and dissolving with a cascaded
+        unaryUnion gives the same footprint much faster, and lets the task
+        honour cancellation between steps.
+        """
+        parts: List[QgsGeometry] = []
+        for k, ln in enumerate(lines):
+            if k % 2000 == 0 and self.isCanceled():
+                raise net.Cancelled()
+            b = ln.buffer(dist, segments)
+            if b and not b.isEmpty():
+                parts.append(b)
+        if not parts:
+            return QgsGeometry()
+        return QgsGeometry.unaryUnion(parts)
+
+    def _facility_pedshed(self, res: Dict[str, Any], buf: float) -> Dict[Any, float]:
+        """Per-facility pedshed ratio (%) at the analysis distance R = max threshold.
+
+        pedshed_j = A_network(j) / (pi * R^2) x 100, where A_network(j) is the walking
+        catchment reached from facility j alone (road buffer, same construction as the
+        isochrone layer). A facility below 40% is reported as Isolated (Leslie et al., 2007).
+        """
+        fac_pieces = res.pop("fac_pieces", None) or {}
+        ths = res.get("thresholds") or []
+        if not fac_pieces or not ths:
+            return {}
+        r_max = float(ths[-1])
+        circle_m2 = math.pi * r_max * r_max
+        out: Dict[Any, float] = {}
+        n = max(len(fac_pieces), 1)
+        for k, (pid, segs) in enumerate(fac_pieces.items()):
+            if self.isCanceled():
+                raise net.Cancelled()
+            self.setProgress(93 + 4.0 * k / n)
+            area = 0.0
+            if segs:
+                # 3 segments per quarter circle: area differs < 0.5% from 8, union is much faster
+                poly = self._buffer_union([_line(*sg) for sg in segs], buf, segments=3)
+                fgeom = self._park_geoms.get(pid)
+                if poly and not poly.isEmpty() and fgeom is not None and fgeom.area() > 0:
+                    try:
+                        poly = QgsGeometry.unaryUnion([poly, fgeom.buffer(max(buf * 0.5, 5.0), 6)])
+                    except Exception:
+                        pass
+                try:
+                    if poly and hasattr(poly, "removeInteriorRings"):
+                        cleaned = poly.removeInteriorRings(18000.0)
+                        if cleaned and not cleaned.isEmpty():
+                            poly = cleaned
+                except Exception:
+                    pass
+                if poly and not poly.isEmpty():
+                    area = float(poly.area())
+            out[pid] = round(area / circle_m2 * 100.0, 1) if circle_m2 > 0 else 0.0
+        return out
+
     def _build_geometries(self, res: Dict[str, Any]) -> None:
         """Constructs multi-part service roads, walking isochrones, and benchmark circles."""
         service = {}
@@ -351,9 +412,12 @@ class AnalysisTask(QgsTask):
                 if geom.area() > 0:
                     facility_polys.append(geom.buffer(max(buf * 0.5, 5.0), 6))
 
-        for t, pcs in res["pieces"].items():
+        n_bands = max(len(res["pieces"]), 1)
+        for idx_band, (t, pcs) in enumerate(res["pieces"].items()):
             if self.isCanceled():
                 raise net.Cancelled()
+            # 88% -> 93%: keep the progress bar moving during geometry building
+            self.setProgress(88 + 5.0 * idx_band / n_bands)
             groups: Dict[Any, List[Any]] = {}
             flat: List[QgsGeometry] = []
 
@@ -372,8 +436,7 @@ class AnalysisTask(QgsTask):
             # Isochrone Catchment Polygon
             net_area_m2 = 0.0
             if make_poly and flat:
-                merged_lines = QgsGeometry.collectGeometry(flat)
-                poly = merged_lines.buffer(buf, 8)
+                poly = self._buffer_union(flat, buf)
                 if poly and not poly.isEmpty():
                     if facility_polys:
                         try:
@@ -414,6 +477,8 @@ class AnalysisTask(QgsTask):
                 "ratio_pct": ratio,
                 "status": "status_well_connected" if ratio >= 40.0 else "status_isolated",
             }
+
+        res["stats"]["fac_pedshed"] = self._facility_pedshed(res, buf)
 
         res["service"] = service
         res["polygons"] = polygons

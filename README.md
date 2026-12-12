@@ -4,7 +4,7 @@
 
 <br/>
 
-# 🎯 Accessibility Analysis (`v5.3.0`)
+# 🎯 Accessibility Analysis (`v6.6.0`)
 ### *High-Precision Urban Network Accessibility, Closest Road-Facing Facade Snapping, 15-Minute City Isochrones & Pedshed Suite for QGIS 3 & QGIS 4*
 
 [![QGIS 3 & 4 Ready](https://img.shields.io/badge/QGIS-3.22_--_4.99-22c55e.svg?style=for-the-badge&logo=qgis&logoColor=white)](https://plugins.qgis.org/)
@@ -36,18 +36,24 @@ Whether you are evaluating **Schools, Parks & Green Spaces, Healthcare Centers, 
 <img src="docs_github_io/assets/facade_snapping_animation.svg" alt="Closest Road-Facing Facade vs Legacy Centroid Snapping Animation" width="100%"/>
 </div>
 
-### 🔥 Key Innovations in `v5.3.0`
-1. **🔵 Prominent Blue Target Facility Symbology (`#2563EB`)**:
-   - Every evaluated target facility (Point or Polygon) is rendered at the **very top of the output layer hierarchy** with a prominent, high-contrast **Blue Circle Marker (`#2563eb`, size `5.6 mm`, white halo outline)** plus an optional translucent blue footprint polygon (`#3b82f6`), ensuring target facilities stand out unmistakably over green/yellow/red accessibility zones.
-2. **🏢 Closest Road-Facing Facade Snapping (`evaluate_building`)**:
+### 🆕 What's New in `v6.x`
+1. **🗂️ Four independent pages — Route, Capacity, Time, Settings**: one shared road-network card, one context-aware run button, each page runs its own analysis.
+2. **🏫 MPYY EK-2 capacity analysis**: facility capacity = facility area ÷ m²/person (Primary School 2.00 m²/person, Park 10.00 m²/person, …) or your own "X m² = Y persons" baseline. A 3,480 m² school at 2.00 m²/person serves 1,740 persons.
+3. **👥 Equal population split (`v6.6.0`)**: the total population you enter is split equally across all destination blocks; each block's demand is compared with the facilities it reaches (nearest-facility assignment + E2SFCA, β = 0 gives classic 2SFCA).
+4. **🚶 Per-facility pedshed (`v6.4.0`)**: each facility's own network catchment ÷ πR²; below 40% = *Isolated* (Leslie et al., 2007), written to `Pedshed_Pct`.
+5. **⚡ Faster isochrones (`v6.3.0`)**: segment-wise buffering + cascaded union (synthetic 3 km grid: geometry stage 41.9 s → 3.2 s); the old "stuck at 87%" is gone.
+6. **⏱️ Outward travel-time mode**: 5 / 10 / 15-minute road networks, isochrones and reached destinations.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full history.
+
+### 🔧 Core Engine
+1. **🏢 Closest Road-Facing Facade Snapping (`evaluate_building`)**:
    - Instead of snapping from a residential block's geometric center (`centroid`)—which can accidentally snap to a back street and add `+150 m` of false detour—the engine samples every `5 m` along all facades of each residential block/building and connects from the **road-facing facade that yields the shortest street-network walking distance to the target facility**.
-3. **🟩 Colored Residential Block Polygons & Non-Overlapping Isochrones**:
+2. **🟩 Colored Residential Block Polygons & Non-Overlapping Isochrones**:
    - Directly colors reached residential blocks and buildings in **Vibrant Green (`#16a34a`, `0–250 m`)**, **Lime (`#65a30d`)**, **Amber (`#eab308`, `250–500 m`)**, and **Red (`#dc2626`, Unreached)**.
    - Automatically removes small interior block courtyard holes and subtracts inner isochrone rings (`disp_geom.difference(prev_iso_geom)`) so outer yellow/red rings never muddy the inner `0–250 m` green catchment.
-4. **🛣 Automatic Planar Road Noding & T-Junction Gap Healing**:
+3. **🛣 Automatic Planar Road Noding & T-Junction Gap Healing**:
    - Automatically splits intersecting street lines (`node_crossings=True`), heals `<= 15 m` digitizing undershoots and local T-junction gaps (`only_disconnected=False`), and connects polygon facilities to **all surrounding streets within `<= 35 m` frontage**.
-5. **🪟 Smooth `18 px` Low-Threshold Dock & Float Controls**:
-   - Features a clean Terracotta/Amber architectural UI with one-click **`[⬅ Left | 🪟 Float | Right ➡]`** header buttons and a tight `18 px` outer-edge snap threshold so the floating window never snaps aggressively while dragging across the screen.
 
 ---
 
@@ -56,9 +62,9 @@ Whether you are evaluating **Schools, Parks & Green Spaces, Healthcare Centers, 
 <table>
 <tr>
 <td width="45%" align="center">
-<img src="docs_github_io/assets/green_access_gui.png" alt="Accessibility Analysis v5.3.0 English GUI" width="380"/>
+<img src="docs_github_io/assets/gui_v6.png" alt="Accessibility Analysis v6.6.0 English GUI — Capacity page" width="380"/>
 <br/>
-<sub><b>Figure 1:</b> 100% English Default Interface (<code>v5.3.0</code>) with 5-language selector and quick dock/float controls.</sub>
+<sub><b>Figure 1:</b> v6.6.0 Capacity page (English default) with MPYY EK-2 preset, equal population split and 5-language selector.</sub>
 </td>
 <td width="55%" valign="top">
 
@@ -70,14 +76,11 @@ While all plugin metadata, menus, code, and default startup settings are **100% 
 - 🇪🇸 **Español** (`es` — *Spanish*)
 - 🇮🇩 **Bahasa Indonesia** (`id` — *Indonesian*)
 
-### 📦 Generated Output Layers (Grouped Automatically)
-1. 🔵 **`Target Facility Allocation Summary`** *(Top Layer — Prominent Blue Point `#2563eb`, `5.6 mm` + Polygon footprint)*
-2. 🟢 **`Accessibility Points (Block / Building)`** *(Categorized by distance threshold)*
-3. 🟩 **`Accessibility Polygons (Block / Building)`** *(Residential blocks colored Green / Amber / Red)*
-4. 🛣️ **`Service Roads – {T} m`** *(Exact mid-street clipped network lines per threshold)*
-5. 🌐 **`Walking Isochrones – {T} m`** *(Non-overlapping clean pedestrian catchment rings)*
-6. ⭕ **`Euclidean Buffers – {T} m`** *(Dashed circular benchmark buffers)*
-7. 🔍 **`Audit Layers`** *(Facade-to-Road Connectors, Repaired Network Bridges, Facility Access Points)*
+### 📦 Generated Output Layers (Grouped per Run)
+- **Route:** `From – Origin Points`, `To – Reached Locations / Areas`, `Service Roads – {T} m`, `Walking Isochrones`, `Euclidean Buffers`, `Road Network Routes`
+- **Capacity:** `From – Capacity Status` (`Area_m2`, `Capacity`, `Assigned_P`, `Load_Pct`, `Cap_Diff`, `Cap_Status`, `FCA_R`, `Pedshed_Pct`) and `To – Demand & Adequacy` (`Population`, `Dist_m`, `FCA_Score`, `Cap_Status`)
+- **Time:** `From – Travel-Time Origins`, `Outward Travel-Time Road Network`, `Travel-Time Isochrones`, `To – Reached Within Time`
+- **Audit (optional):** facade-to-road connectors, repaired network bridges, access points
 
 </td>
 </tr>
@@ -121,15 +124,15 @@ Every academic reference cited in the plugin and HTML audit report is verified v
 
 ### Install in QGIS
 1. Download the latest release ZIP from [`releases/`](releases/) or install via **QGIS > Plugins > Manage and Install Plugins > Install from ZIP**.
-2. Or copy `src/yesil_alan_erisimi` directly to:
-   - **Windows:** `%APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\yesil_alan_erisimi`
-   - **Linux:** `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/yesil_alan_erisimi`
-   - **macOS:** `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/yesil_alan_erisimi`
+2. Or copy `src/network_analizi` directly to:
+   - **Windows:** `%APPDATA%\QGIS\QGIS3\profiles\default\python\plugins\network_analizi`
+   - **Linux:** `~/.local/share/QGIS/QGIS3/profiles/default/python/plugins/network_analizi`
+   - **macOS:** `~/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/network_analizi`
 3. Enable **Accessibility Analysis** in the QGIS Plugin Manager.
 
 ### Run Automated Test Suite (Headless PyQGIS & Qt5/Qt6 Audit)
 ```powershell
-& "C:\Program Files\QGIS 3.44.14\bin\python-qgis-ltr.bat" -m unittest discover -s src/yesil_alan_erisimi/tests -v
+& "C:\Program Files\QGIS 3.44.14\bin\python-qgis-ltr.bat" -m unittest discover -s src/network_analizi/tests -v
 ```
 
 ---

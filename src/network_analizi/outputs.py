@@ -34,6 +34,14 @@ TIME_RAMP = ["#10b981", "#06b6d4", "#f59e0b", "#f97316", "#ef4444"]
 NO_ACCESS = "#dc2626"
 NO_SNAP = "#9ca3af"
 
+# Cartographic sizes (mm): facility points (schools, mosques, parks…) are drawn at 3,
+# residential / demand points at 1, and network route lines at 0.5.
+FROM_POINT_SIZE = "3"
+TO_POINT_SIZE = "1"
+ROUTE_LINE_WIDTH = "0.5"
+# Pedshed threshold below which a facility is labelled Isolated (Leslie et al., 2007).
+PEDSHED_MIN_PCT = 40.0
+
 
 def threshold_colors(n: int, palette: List[str] | None = None) -> List[str]:
     pal = palette or RAMP
@@ -191,9 +199,9 @@ def _make_bldg_point_renderer(
                     {
                         "name": "circle",
                         "color": col,
-                        "size": "2.8",
+                        "size": TO_POINT_SIZE,
                         "outline_color": "#ffffff",
-                        "outline_width": "0.35",
+                        "outline_width": "0.1",
                     }
                 ),
                 lbl,
@@ -203,7 +211,7 @@ def _make_bldg_point_renderer(
         QgsRendererCategory(
             none_lbl,
             QgsMarkerSymbol.createSimple(
-                {"name": "circle", "color": NO_ACCESS, "size": "2.4", "outline_style": "no"}
+                {"name": "circle", "color": NO_ACCESS, "size": TO_POINT_SIZE, "outline_style": "no"}
             ),
             none_lbl,
         )
@@ -213,7 +221,7 @@ def _make_bldg_point_renderer(
             QgsRendererCategory(
                 nosnap_lbl,
                 QgsMarkerSymbol.createSimple(
-                    {"name": "circle", "color": NO_SNAP, "size": "2.0", "outline_style": "no"}
+                    {"name": "circle", "color": NO_SNAP, "size": TO_POINT_SIZE, "outline_style": "no"}
                 ),
                 nosnap_lbl,
             )
@@ -285,7 +293,7 @@ def build_layers(
         fac_fields = [
             ("From_ID", "int"),
             ("Name", "string"),
-            ("Area_ha", "double"),
+            ("Area_m2", "double"),
             ("Capacity", "double"),
             ("Assigned_P", "double"),
             ("Load_Ratio", "double"),
@@ -296,7 +304,9 @@ def build_layers(
             ("Mean_Dist", "double"),
             ("FCA_Dem", "double"),
             ("FCA_R", "double"),
+            ("Pedshed_Pct", "double"),
         ]
+        fac_ped = stats.get("fac_pedshed") or {}
         if is_cap_only or cap_active:
             layer_name = i18n.tr("layer_cap_from_name", lang)
         elif is_time:
@@ -309,7 +319,7 @@ def build_layers(
         for pid, data in allocations.items():
             geom = park_geoms.get(pid)
             if geom and not geom.isEmpty():
-                p_area_ha = round(float(data.get("area_m2", 0.0)) / 10000.0, 2)
+                p_area_m2 = round(float(data.get("area_m2", 0.0)), 1)
                 blds_cnt = int(data.get("buildings", 0))
                 mean_d = data.get("mean_dist")
                 served_pop = round(float(data.get("weight", 0.0)), 1)
@@ -320,19 +330,18 @@ def build_layers(
                 canonical_st = data.get("cap_status") or (
                     "within_capacity" if blds_cnt > 0 else "unused"
                 )
-                status_str = (
-                    _cap_status_label(canonical_st, lang)
-                    if cap_active
-                    else (
-                        i18n.tr("status_well_connected", lang)
-                        if blds_cnt > 0
-                        else i18n.tr("status_isolated", lang)
-                    )
-                )
+                ped = fac_ped.get(pid)
+                if cap_active:
+                    status_str = _cap_status_label(canonical_st, lang)
+                elif ped is not None:
+                    # Isolated = facility's own pedshed ratio below 40% (not "no destination reached").
+                    status_str = i18n.tr("status_well_connected" if ped >= PEDSHED_MIN_PCT else "status_isolated", lang)
+                else:
+                    status_str = ""
                 row_attrs = [
                     pid,
                     str(data.get("name") or f"#{pid}"),
-                    p_area_ha,
+                    p_area_m2,
                     None if cap_val is None else round(float(cap_val), 1),
                     served_pop,
                     None if load_r is None else round(float(load_r), 3),
@@ -343,6 +352,7 @@ def build_layers(
                     None if mean_d is None else round(float(mean_d), 1),
                     round(float(data.get("catchment_demand", 0.0)), 1),
                     round(float(data.get("supply_ratio_r", 0.0)), 5),
+                    ped,
                 ]
                 c = geom.centroid()
                 if c and not c.isEmpty():
@@ -352,10 +362,10 @@ def build_layers(
                     poly_rows.append((_multi(QgsGeometry(geom)), list(row_attrs)))
 
         cap_specs = (
-            ("within_capacity", "22,163,74,155", "#15803d", "0.55", "#16a34a", "4.8"),
-            ("overcapacity", "220,38,38,165", "#991b1b", "0.75", "#dc2626", "6.0"),
-            ("unused", "100,116,139,120", "#475569", "0.45", "#64748b", "3.8"),
-            ("unsnapped", "203,213,225,95", "#64748b", "0.40", "#cbd5e1", "3.5"),
+            ("within_capacity", "22,163,74,155", "#15803d", "0.55", "#16a34a", FROM_POINT_SIZE),
+            ("overcapacity", "220,38,38,165", "#991b1b", "0.75", "#dc2626", FROM_POINT_SIZE),
+            ("unused", "100,116,139,120", "#475569", "0.45", "#64748b", FROM_POINT_SIZE),
+            ("unsnapped", "203,213,225,95", "#64748b", "0.40", "#cbd5e1", FROM_POINT_SIZE),
         )
 
         if pt_rows:
@@ -374,7 +384,7 @@ def build_layers(
                                     "color": mcol,
                                     "size": msize,
                                     "outline_color": "#ffffff",
-                                    "outline_width": "0.8",
+                                    "outline_width": "0.4",
                                 }
                             ),
                             lbl,
@@ -386,9 +396,9 @@ def build_layers(
                     {
                         "name": "circle",
                         "color": "#2563eb",
-                        "size": "5.6",
+                        "size": FROM_POINT_SIZE,
                         "outline_color": "#ffffff",
-                        "outline_width": "0.8",
+                        "outline_width": "0.4",
                     }
                 )
                 pt_lyr.setRenderer(QgsSingleSymbolRenderer(sym_pt))
@@ -434,7 +444,7 @@ def build_layers(
                 ("To_ID", "int"),
                 ("From_ID", "int"),
                 ("Area_m2", "double"),
-                ("Pop_AreaW", "double"),
+                ("Population", "double"),
                 ("Dist_m", "double"),
                 ("FCA_Score", "double"),
                 ("Cap_Status", "string"),
@@ -465,10 +475,10 @@ def build_layers(
                         c_poly_rows.append((_multi(QgsGeometry(bg)), list(attrs)))
 
             cap_to_specs = (
-                ("within_capacity", "16,185,129,145", "#059669", "0.35", "#10b981", "3.0"),
-                ("overcapacity", "239,68,68,155", "#dc2626", "0.45", "#ef4444", "3.3"),
-                ("unreached", "249,115,22,115", "#c2410c", "0.35", "#f97316", "2.6"),
-                ("unsnapped", "156,163,175,90", "#64748b", "0.30", "#9ca3af", "2.2"),
+                ("within_capacity", "16,185,129,145", "#059669", "0.35", "#10b981", TO_POINT_SIZE),
+                ("overcapacity", "239,68,68,155", "#dc2626", "0.45", "#ef4444", TO_POINT_SIZE),
+                ("unreached", "249,115,22,115", "#c2410c", "0.35", "#f97316", TO_POINT_SIZE),
+                ("unsnapped", "156,163,175,90", "#64748b", "0.30", "#9ca3af", TO_POINT_SIZE),
             )
             to_cap_name = i18n.tr("layer_cap_to_name", lang)
             if c_poly_rows:
@@ -491,7 +501,7 @@ def build_layers(
                     QgsRendererCategory(
                         _cap_status_label(cn, lang),
                         QgsMarkerSymbol.createSimple(
-                            {"name": "circle", "color": mc, "size": ms, "outline_color": "#ffffff", "outline_width": "0.3"}
+                            {"name": "circle", "color": mc, "size": ms, "outline_color": "#ffffff", "outline_width": "0.1"}
                         ),
                         _cap_status_label(cn, lang),
                     )
@@ -556,7 +566,7 @@ def build_layers(
             QgsRendererCategory(
                 lbl,
                 QgsLineSymbol.createSimple(
-                    {"line_color": col, "line_width": "1.8", "capstyle": "round", "joinstyle": "round"}
+                    {"line_color": col, "line_width": ROUTE_LINE_WIDTH, "capstyle": "round", "joinstyle": "round"}
                 ),
                 lbl,
             )

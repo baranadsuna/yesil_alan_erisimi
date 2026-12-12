@@ -1,5 +1,47 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
+## [6.6.0] - 2026-12-11
+### Changed
+- **Population distribution**: the total population entered on the Capacity page is split **equally** across all destination features (every block gets the same number of people) instead of proportionally to block area. Labels updated in all 5 languages.
+- Facility area is reported in **m²** (`Area_m2`, report column "Area (m²)") instead of hectares.
+- Demand layer field `Pop_AreaW` renamed to `Population`.
+
+## [6.4.0] - 2026-12-11
+### Fixed (methodology)
+- **Facility "Isolated" status**: was assigned when a facility had no destination for which it was the nearest one (so every facility was "Isolated" when no To layer was chosen). It now follows the pedshed definition: each facility's own network catchment at the largest distance, divided by the circle area pi R^2; below 40% = Isolated (Leslie et al., 2007). The ratio is written to a new `Pedshed_Pct` field and shown next to the status in the report.
+- **E2SFCA beta = 0** (classic 2SFCA) was impossible: the spin box started at 0.1 and `0 or 1.5` silently turned 0 into 1.5. Beta 0 is now accepted; panel default is 1.0.
+
+### Changed
+- "Include snap / connection distance" is on by default so network distances d_ij include the connection legs (saved settings are kept).
+- The capacity report states the E2SFCA decay used (beta, d0) and warns when more than 250 facilities forced the nearest-facility approximation.
+
+## [6.3.0] - 2026-12-10
+### Fixed
+- Travel-time runs appeared frozen at ~87%: isochrone polygons were built by buffering one huge multi-line collection in a single GEOS call. Segments are now buffered individually and dissolved with a cascaded union (synthetic 3 km grid benchmark: geometry stage 41.9 s → 3.2 s). Progress now advances and cancel is honoured during this stage.
+
+### Changed
+- Output symbology: route network lines 0.5 mm; facility (From) points 3 mm; residential / demand (To) points 1 mm.
+- Turkish UI, layer names and report: the "Nereden" and "Nereye" labels were swapped (facility layers are now labelled "Nereye", residential layers "Nereden"). Analysis logic is unchanged.
+- New plugin icon: a single network pin on a transparent background.
+- Isochrone / Euclidean-buffer layer names no longer repeat the unit (e.g. "400 / 800 / 1200 m m", "5 / 10 / 15 dk m").
+
+## [6.2.0] - 2026-12-10
+
+### Changed
+- **Redesigned dock UI**: dark header card, shared road-network card with live feature count and EPSG:5253 check, underline tab navigation, white section cards with numbered step badges, per-page intro notes, preset chips that highlight the active preset, custom checkboxes / dropdowns / spin boxes, and a sticky footer with a slim progress bar.
+- **One context-aware run button**: the footer button follows the active page (blue Route, amber Capacity, green Time); on the Settings page it runs the last analysis page you used. The duplicate per-page run buttons were removed.
+- Each page now scrolls on its own, so the tab bar and the run button stay visible.
+- Long checkbox captions wrap instead of pushing the narrow dock wider than its panel.
+- Plugin source folder renamed from `yesil_alan_erisimi` to `network_analizi`.
+
+### Fixed
+- Field overrides (population weight, capacity, name) were silently ignored when the Capacity or Time page used a layer other than the Route page's; they now apply to any layer that has the field.
+- Saving the report as HTML wrote a full HTML document nested inside another one; it now saves the original report once, with a UTF-8 header.
+- The toolbar button was not checkable, so it never showed whether the panel was open; it now stays in sync with the panel (toolbar, close button, View > Panels).
+- `QgsMapLayerComboBox.setFilters()` deprecation warnings on QGIS 3.34+ (layer filters are now passed as `Qgis.LayerFilters`).
+- Missing `Optional` import in `analysis_task.py`; unused imports removed.
+- Language switching no longer relies on matching hard-coded report text to decide whether to refresh the report.
+
 ## [5.1.0] - 2026-11-12
 
 ### Added

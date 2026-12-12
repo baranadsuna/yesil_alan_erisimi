@@ -1,12 +1,12 @@
-# AGENTS.md — Green Space Accessibility & Pedshed Analysis (`yesil_alan_erisimi`)
+# AGENTS.md — Green Space Accessibility & Pedshed Analysis (`network_analizi`)
 
-> **Directory**: `02_gelistirilen_eklentiler/yesil_alan_erisimi/`  
+> **Directory**: `02_gelistirilen_eklentiler/network_analizi/`  
 > **Governance Standard**: Universal Multi-AI Agent Constitution & Engineering Governance
 
 ---
 
 ## 1. Plugin Identity & Metadata
-- **Plugin Name**: `yesil_alan_erisimi` (Display Name: *Green Space Accessibility & Pedshed Analysis*)
+- **Plugin Name**: `network_analizi` (Display Name: *Green Space Accessibility & Pedshed Analysis*)
 - **Version**: `5.1.0`
 - **Owner / Developer**: Baran Adsuna (`https://github.com/baranadsuna`) — Dokuz Eylül University, Urban and Regional Planning
 - **Mandatory CRS Standard**: `EPSG:5253` (TUREF / TM30)

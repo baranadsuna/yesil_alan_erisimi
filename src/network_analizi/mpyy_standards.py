@@ -123,6 +123,20 @@ def preset_baseline(
     return ref_area, ref_cap, m2pp
 
 
+def distribute_population_equal(
+    n_features: int,
+    total_population: float,
+) -> Tuple[List[float], str]:
+    """Splits total_population equally across all destination features (same count per block)."""
+    n = int(n_features or 0)
+    if n <= 0:
+        return [], "none"
+    tot = float(total_population or 0.0)
+    if tot <= 0.0:
+        return [0.0] * n, "none"
+    return [tot / float(n)] * n, "equal_per_feature"
+
+
 def distribute_population_area_weighted(
     areas_m2: List[float],
     total_population: float,
