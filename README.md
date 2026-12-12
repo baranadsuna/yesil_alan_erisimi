@@ -4,7 +4,7 @@
 
 <br/>
 
-# 🎯 Accessibility Analysis (`v6.6.0`)
+# 🎯 Accessibility Analysis (`v6.7.0`)
 ### *High-Precision Urban Network Accessibility, Closest Road-Facing Facade Snapping, 15-Minute City Isochrones & Pedshed Suite for QGIS 3 & QGIS 4*
 
 [![QGIS 3 & 4 Ready](https://img.shields.io/badge/QGIS-3.22_--_4.99-22c55e.svg?style=for-the-badge&logo=qgis&logoColor=white)](https://plugins.qgis.org/)

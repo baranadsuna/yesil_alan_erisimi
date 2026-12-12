@@ -280,7 +280,7 @@ class TestSmoke(unittest.TestCase):
             for _k, _v in cp.items(sec):
                 pass
         self.assertEqual(cp.get("general", "name"), "Accessibility Analysis")
-        self.assertEqual(cp.get("general", "version"), "6.6.0")
+        self.assertEqual(cp.get("general", "version"), "6.7.0")
         self.assertEqual(cp.get("general", "supportsQt6"), "True")
 
 

@@ -7,7 +7,7 @@
 
 ## 1. Plugin Identity & Metadata
 - **Plugin Name**: `network_analizi` (Display Name: *Green Space Accessibility & Pedshed Analysis*)
-- **Version**: `5.1.0`
+- **Version**: `6.7.0`
 - **Owner / Developer**: Baran Adsuna (`https://github.com/baranadsuna`) — Dokuz Eylül University, Urban and Regional Planning
 - **Mandatory CRS Standard**: `EPSG:5253` (TUREF / TM30)
 - **Runtimes**:

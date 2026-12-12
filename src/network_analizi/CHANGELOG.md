@@ -1,6 +1,6 @@
 # Changelog — Green Space Accessibility & Pedshed Analysis
 
-## [Unreleased]
+## [6.7.0] - 2026-12-12
 ### Fixed (capacity methodology)
 - **Block adequacy now comes from the block's own 2SFCA score**, the same logic as the PLN 3113 plugin: score = sum_j (C_j / D_j) w(d_ij), C_j = facility area / (m²/person). Score >= 1 means the facilities the block reaches meet the EK-2 standard for its population ("Adequate"), below 1 is "Inadequate". Before, every block simply copied the status of its single nearest facility, so a block reaching two schools with spare room was painted red when its nearest one was overloaded.
 - **Blocks beyond the walking distance were shown as "Within Capacity"** (they inherited the nearest facility's status even when out of reach). They are now "Unreached".
