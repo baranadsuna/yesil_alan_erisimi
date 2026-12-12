@@ -151,6 +151,8 @@ def _cap_status_label(canonical: str, lang: str = "en") -> str:
         "unused": "status_cap_unused_cat",
         "unsnapped": "status_cap_unsnapped_cat",
         "unreached": "status_unreached_cat",
+        "adequate": "status_adequate_cat",
+        "inadequate": "status_inadequate_cat",
     }
     return i18n.tr(key_map.get(canonical, "status_well_connected"), lang)
 
@@ -475,8 +477,8 @@ def build_layers(
                         c_poly_rows.append((_multi(QgsGeometry(bg)), list(attrs)))
 
             cap_to_specs = (
-                ("within_capacity", "16,185,129,145", "#059669", "0.35", "#10b981", TO_POINT_SIZE),
-                ("overcapacity", "239,68,68,155", "#dc2626", "0.45", "#ef4444", TO_POINT_SIZE),
+                ("adequate", "16,185,129,145", "#059669", "0.35", "#10b981", TO_POINT_SIZE),
+                ("inadequate", "239,68,68,155", "#dc2626", "0.45", "#ef4444", TO_POINT_SIZE),
                 ("unreached", "249,115,22,115", "#c2410c", "0.35", "#f97316", TO_POINT_SIZE),
                 ("unsnapped", "156,163,175,90", "#64748b", "0.30", "#9ca3af", TO_POINT_SIZE),
             )

@@ -92,6 +92,8 @@ def _cap_status_info(canonical: str, lang: str = "en") -> tuple[str, str]:
         "overcapacity": ("status_cap_over_cat", "#dc2626"),
         "unused": ("status_cap_unused_cat", "#64748b"),
         "unsnapped": ("status_cap_unsnapped_cat", "#94a3b8"),
+        "adequate": ("status_adequate_cat", "#15803d"),
+        "inadequate": ("status_inadequate_cat", "#dc2626"),
     }
     k, col = key_map.get(canonical, ("status_well_connected", "#15803d"))
     return i18n.tr(k, lang), col
@@ -168,6 +170,22 @@ def build_report_html(
                 f"<b>{fmt_num(ref_a, 0, lang=lang)} m² = {fmt_num(ref_c, 0, lang=lang)}{_t('unit_persons')}</b> "
                 f"({fmt_num(m2pp, 2, lang=lang)} m²/person).</li>"
             )
+            req_m2 = st.get("required_area_m2")
+            sup_m2 = st.get("supply_area_m2")
+            if req_m2 is not None and sup_m2 is not None:
+                ratio_pct = (100.0 * sup_m2 / req_m2) if req_m2 > 0 else 0.0
+                h.append(
+                    f"<li><b>EK-2 Need vs Supply:</b> need = {fmt_num(tw, 0, lang=lang)}{_t('unit_persons')} &times; "
+                    f"{fmt_num(m2pp, 2, lang=lang)} m²/person = <b>{fmt_num(req_m2, 0, lang=lang)} m²</b> | "
+                    f"facility area = <b>{fmt_num(sup_m2, 0, lang=lang)} m²</b> ({fmt_num(ratio_pct, 1, lang=lang)}%).</li>"
+                )
+            share = st.get("adequate_pop_share")
+            if share is not None:
+                h.append(
+                    f"<li><b>Adequacy (2SFCA &ge; 1):</b> <b>{fmt_num(100.0 * share, 1, lang=lang)}%</b> of the population "
+                    f"lives in blocks where the reachable facilities meet the standard | population-weighted mean score "
+                    f"<b>{fmt_num(st.get('mean_fca_score') or 0.0, 2, lang=lang)}</b>.</li>"
+                )
             h.append(
                 f"<li><b>Total Scaled Facility Capacity:</b> <b>{fmt_num(tot_cap, 1, lang=lang)}{_t('unit_persons')}</b> | "
                 f"<span style='color:#15803d;font-weight:700'>Within Capacity: {ok_n}</span> | "
